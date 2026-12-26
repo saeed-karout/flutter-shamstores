@@ -97,11 +97,45 @@ void main() {
     await app.tap('متصل، تصلك الطلبات');
     expect(server.offDuty, {'d1'});
     expect(find.text('اقبل الطلب'), findsNothing);
-    expect(find.textContaining('طلب معيّن لك بانتظار'), findsOneWidget);
+    expect(find.textContaining('طلبان جاهزان ينتظران سائقاً'), findsOneWidget);
 
     server.orders['mine']!['status'] = 'delivering';
     await app.settle(35000);
     expect(find.text('تابع الرحلة'), findsOneWidget, reason: 'البضاعة في يده');
+    await app.stop();
+  });
+
+  testWidgets('عرضٌ بمهلة: زرّ القبول أمامه، والعدّ ينزل، ثم يختفي وحده', (tester) async {
+    final server = FakeServer()
+      ..addOrder('o')
+      ..addOrder('later', driver: 'd1', status: 'preparing')
+      ..offDuty.add('d1');
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    server.offer('o', 'd1');
+    await app.tap('ابدأ النوبة');
+    await app.settle(1000);
+    expect(find.textContaining('قيد التحضير'), findsNothing);
+    expect(find.textContaining('يحضّر'), findsNothing);
+    // مرئيٌّ دون سحب اللوحة: المهلة لا تتّسع له
+    expect(tester.getRect(find.text('اقبل الطلب')).bottom, lessThan(844 - 80));
+    expect(find.textContaining('ثانية'), findsWidgets);
+    await app.settle(21000);
+    expect(find.text('اقبل الطلب'), findsNothing);
+    expect(find.text('لا طلبات الآن'), findsOneWidget);
+    await app.stop();
+  });
+
+  testWidgets('«ليس الآن» من البطاقة: يختفي ويُبلَّغ الخادم', (tester) async {
+    final server = FakeServer()
+      ..addOrder('o')
+      ..offer('o', 'd1');
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    await app.settle(1000);
+    await app.tap('ليس الآن');
+    expect(find.text('اقبل الطلب'), findsNothing);
+    expect((server.count('/decline'), server.offers.length), (1, 0));
     await app.stop();
   });
 

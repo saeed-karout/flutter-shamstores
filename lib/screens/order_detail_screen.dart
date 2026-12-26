@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -32,7 +34,7 @@ class OrderDetailScreen extends StatelessWidget {
           child: MessageState(
               icon: Icons.inventory_2_outlined,
               title: 'لم يعد هذا الطلب متاحاً',
-              body: 'ربما سبقك إليه سائق آخر أو ألغاه المحل.',
+              body: 'انتهت مهلة قبوله أو ألغاه المحل. إن لم يأخذه أحد يعود إليك.',
               action: 'عُد إلى الطلبات',
               onAction: () => Navigator.of(context).popUntil((r) => r.isFirst)),
         ),
@@ -155,16 +157,17 @@ class OrderDetailScreen extends StatelessWidget {
         },
       );
     } else if (order.isReady) {
-      child = BusyButton(
-        label: orders.active.isEmpty ? 'اقبل الطلب' : 'أكمل طلبك الحالي أولاً',
-        go: true,
-        busy: orders.acceptingId == order.id,
-        onPressed: orders.active.isNotEmpty || orders.acceptingId != null
-            ? null
-            : () => acceptOrder(context, order.id, replace: true),
-      );
-    } else if (order.stage == TripStage.waiting) {
-      child = const BusyButton(label: 'المحل يحضّره', onPressed: null);
+      child = orders.active.isNotEmpty
+          ? const BusyButton(label: 'أكمل طلبك الحالي أولاً', go: true, onPressed: null)
+          : OfferActions(
+              offer: order.offer,
+              accepting: orders.acceptingId == order.id,
+              onAccept: orders.acceptingId != null ? null : () => acceptOrder(context, order.id, replace: true),
+              onDecline: () {
+                unawaited(orders.decline(order.id));
+                Navigator.of(context).popUntil((r) => r.isFirst);
+              },
+            );
     }
     if (child == null) return null;
     return Material(

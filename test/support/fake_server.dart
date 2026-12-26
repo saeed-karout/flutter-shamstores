@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:dio/dio.dart';
 import 'package:sham_delivery/core/api_client.dart';
 
@@ -25,6 +26,25 @@ class FakeServer implements HttpClientAdapter {
   /// خادمٌ لم يُحدَّث: لا يرسل الحضور ولا يمنع غير المتصل
   bool legacy = false;
   final List<String> calls = [];
+
+  /// دورة العرض: الطلب الجاهز لا يراه إلا من عُرض عليه. وبدونها يراه الجميع،
+  /// كما في خادمٍ أقدم.
+  bool dispatching = false;
+  final Map<String, ({String driver, String id, DateTime endsAt})> offers = {};
+  int _offerCount = 0;
+
+  void offer(String order, String driver, {int seconds = 20}) {
+    dispatching = true;
+    offers[order] =
+        (driver: driver, id: 'offer-${++_offerCount}', endsAt: clock.now().add(Duration(seconds: seconds)));
+  }
+
+  Map<String, dynamic>? _offerFor(Object? order, String? driver) {
+    final offer = offers[order];
+    if (offer == null || offer.driver != driver) return null;
+    final left = offer.endsAt.difference(clock.now()).inMilliseconds;
+    return left <= 0 ? null : {'offerId': offer.id, 'expiresInMs': left};
+  }
 
   /// كم مرّةً سُجّل أثرٌ حقيقي — لا كم مرّةً نودي
   final Map<String, int> collections = {}, completions = {};
@@ -117,15 +137,17 @@ class FakeServer implements HttpClientAdapter {
     }
     if (path == '/auth/me') return ok(_user(driver!));
     if (path == '/delivery/driver/orders') {
-      final mine = orders.values.where((o) => o['assignedDriverId'] == driver);
       final (status, body) = ok([
         for (final o in orders.values.where((o) => legacy || online || o['status'] == 'delivering'))
           if (const {'pending', 'preparing', 'ready', 'delivering'}.contains(o['status']) &&
-              (o['assignedDriverId'] == driver || (o['assignedDriverId'] == null && o['status'] == 'ready')))
-            {...o, 'isAvailable': o['assignedDriverId'] == null},
+              (o['assignedDriverId'] == driver || (o['assignedDriverId'] == null && o['status'] == 'ready')) &&
+              (!dispatching || o['status'] == 'delivering' || _offerFor(o['id'], driver) != null))
+            {...o, 'isAvailable': o['assignedDriverId'] == null, 'offer': _offerFor(o['id'], driver)},
       ]);
       if (legacy) return (status, body);
-      final waiting = mine.where((o) => const {'pending', 'preparing', 'ready'}.contains(o['status'])).length;
+      final waiting = orders.values
+          .where((o) => o['status'] == 'ready' && (o['assignedDriverId'] == null || o['assignedDriverId'] == driver))
+          .length;
       return (status, {...body, 'meta': {'isOnline': online, 'waiting': online ? 0 : waiting}});
     }
     if (path == '/delivery/driver/history') {
@@ -195,10 +217,16 @@ class FakeServer implements HttpClientAdapter {
         if (!online && !legacy) return no(403, 'أنت غير متصل. ابدأ نوبتك أولاً ثم اقبل الطلب');
         if (order['assignedDriverId'] != null && !mine) return no(409, 'سبقك سائق آخر إلى هذا الطلب');
         if (order['status'] != 'ready') return no(400, 'الطلب غير جاهز');
+        if (dispatching && offers[match[1]]?.driver != driver) {
+          return no(409, 'انتهت مهلة القبول، والطلب معروضٌ الآن على سائق آخر');
+        }
         order
           ..['assignedDriverId'] = driver
           ..['status'] = 'delivering';
         return ok(order);
+      case 'decline':
+        if (offers[match[1]]?.driver == driver) offers.remove(match[1]);
+        return ok();
       case 'reached-restaurant':
         if (!mine || order['status'] != 'delivering') return no(404, 'الطلب غير موجود');
         order['driverReachedAt'] ??= DateTime.now().toUtc().toIso8601String();

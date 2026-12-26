@@ -170,14 +170,14 @@ void main() {
   test('الخروج يمحو عناوين العملاء من الهاتف، وسائقٌ آخر لا يراها', () async {
     final server = FakeServer()
       ..addOrder('mine', driver: 'd1', status: 'delivering')
-      ..addOrder('offer');
+      ..addOrder('stranger');
     final net = await WeakNetwork.start(server);
     final d = await launch(net, 'd1');
     await d.refresh();
     await Future<void>.delayed(const Duration(milliseconds: 50));
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString('driver_orders_d1')!;
-    expect((saved.contains('mine'), saved.contains('offer')), (true, false), reason: 'العروض لا تُحفظ');
+    expect((saved.contains('mine'), saved.contains('stranger')), (true, false), reason: 'العروض لا تُحفظ');
     expect((await launch(net, 'd2')).active, isEmpty);
     d.reset();
     await Future<void>.delayed(const Duration(milliseconds: 50));

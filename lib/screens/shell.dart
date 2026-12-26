@@ -26,22 +26,32 @@ class Shell extends StatefulWidget {
   State<Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<Shell> {
+class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int _tab = 0;
   final Set<int> _opened = {0};
   final AudioPlayer _player = AudioPlayer();
   late final StreamSubscription<DeliveryOrder> _newOrders;
+  late final OrderService _orders = context.read<OrderService>();
+
+  /// الطلب الذي يرنّ الهاتف له الآن
+  String? _ringing;
+  Timer? _buzz;
 
   @override
   void initState() {
     super.initState();
-    _newOrders = context.read<OrderService>().newOrders.listen(_onNewOrder);
+    WidgetsBinding.instance.addObserver(this);
+    _newOrders = _orders.newOrders.listen(_onNewOrder);
+    _orders.addListener(_onOrders);
     PushService.onOpened = _onPushOpened;
   }
 
   @override
   void dispose() {
     PushService.onOpened = null;
+    WidgetsBinding.instance.removeObserver(this);
+    _orders.removeListener(_onOrders);
+    _buzz?.cancel();
     _newOrders.cancel();
     _player.dispose();
     super.dispose();
@@ -54,21 +64,83 @@ class _ShellState extends State<Shell> {
 
   void _onNewOrder(DeliveryOrder order) {
     if (!mounted) return;
-    HapticFeedback.heavyImpact();
-    _player.play(AssetSource('sounds/notification.mp3')).catchError((Object e) => debugPrint('sound: $e'));
+    final offer = order.offer;
+    if (offer == null) {
+      HapticFeedback.heavyImpact();
+      _play('sounds/order_offer.mp3');
+    } else if (_inFront) {
+      _ring(order.id);
+    } else {
+      final from = order.restaurantName ?? 'المحل';
+      unawaited(PushService.showOffer(
+          orderId: order.id,
+          title: 'طلب جديد من $from',
+          body: order.deliveryFee > 0 ? 'أجرتك ${Money.format(order.deliveryFee)}' : 'افتحه لتقبله',
+          remaining: offer.remaining));
+    }
+    // البطاقة أمامه في شاشة الطلبات، ولا تُغطّى بشريطٍ يقول الشيء نفسه
+    if (_tab == 0 && (ModalRoute.of(context)?.isCurrent ?? true)) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
-        duration: const Duration(seconds: 8),
-        content: Text(order.isReady && !order.isAvailable
-            ? 'طلبك جاهز للاستلام من ${order.restaurantName ?? 'المحل'}'
-            : 'طلب جديد من ${order.restaurantName ?? 'المحل'}: ${Money.format(order.deliveryFee)}'),
+        duration: offer?.remaining ?? const Duration(seconds: 8),
+        content: Text('طلب جديد من ${order.restaurantName ?? 'المحل'}: ${Money.format(order.deliveryFee)}'),
         action: SnackBarAction(
           label: 'اعرضه',
           textColor: AppColors.go,
           onPressed: () => Navigator.of(context).pushNamed(AppRoutes.orderDetail, arguments: order.id),
         ),
       ));
+  }
+
+  bool get _inFront {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return state == null || state == AppLifecycleState.resumed;
+  }
+
+  void _play(String sound, {ReleaseMode mode = ReleaseMode.stop}) => unawaited(_player
+      .setReleaseMode(mode)
+      .then((_) => _player.play(AssetSource(sound)))
+      .catchError((Object e) => debugPrint('sound: $e')));
+
+  /// يرنّ حتى يُقبل أو يُرفض أو تنتهي مهلته
+  void _ring(String id) {
+    _ringing = id;
+    _play('sounds/order_offer.mp3', mode: ReleaseMode.loop);
+    _buzz?.cancel();
+    HapticFeedback.heavyImpact();
+    _buzz = Timer.periodic(const Duration(seconds: 1), (_) => HapticFeedback.heavyImpact());
+  }
+
+  void _silence() {
+    _ringing = null;
+    _buzz?.cancel();
+    _buzz = null;
+    unawaited(_player.stop().catchError((Object e) => debugPrint('sound: $e')));
+  }
+
+  String? _offered;
+
+  void _onOrders() {
+    final id = _orders.pendingOffer?.id;
+    if (_ringing != null && _ringing != id) _silence();
+    if (_offered != null && _offered != id) {
+      unawaited(PushService.clearOffer(_offered!));
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    }
+    _offered = id;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _silence();
+    } else if (state == AppLifecycleState.resumed && _ringing == null) {
+      final offered = _orders.pendingOffer;
+      if (offered == null) return;
+      unawaited(PushService.clearOffer(offered.id));
+      _ring(offered.id);
+    }
   }
 
   Future<void> _onPushOpened(Map<String, dynamic> data) async {

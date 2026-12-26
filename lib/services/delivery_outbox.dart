@@ -311,6 +311,8 @@ class DeliveryOutbox extends ChangeNotifier {
       final uploaded = await api.post(
         '/upload',
         sendTimeout: AppConfig.uploadTimeout,
+        // الصورة تدخل مخزن الهاتف فوراً وتخرج ببطء: انتظار الردّ يشمل إرسالها
+        timeout: AppConfig.uploadTimeout,
         data: FormData.fromMap({
           'type': 'misc',
           'image': MultipartFile.fromBytes(bytes,

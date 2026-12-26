@@ -1,4 +1,6 @@
 
+import 'package:clock/clock.dart';
+
 double _double(dynamic value, [double fallback = 0]) {
   if (value is num) return value.toDouble();
   return double.tryParse('${value ?? ''}') ?? fallback;
@@ -25,6 +27,30 @@ String? _text(dynamic value) {
 /// وحدها كانت توجّه السائق إلى الزبون قبل أن يمرّ بالمحل. الفارق في
 /// `driverReachedAt`: يُسجَّل حين يستلم الطلب فعلاً.
 enum TripStage { waiting, toPickup, toCustomer, done }
+
+/// الطلب يُعرض على سائقٍ واحد لثوانٍ، ثم ينتقل إلى غيره
+class OrderOffer {
+  final String id;
+  final DateTime endsAt;
+
+  const OrderOffer(this.id, this.endsAt);
+
+  /// المهلة كاملةً كما يعطيها الخادم
+  static const length = Duration(seconds: 20);
+
+  /// الخادم يرسل ما بقي لا ساعة الانتهاء: ساعة الهاتف قد تخطئ بدقائق
+  static OrderOffer? parse(Object? json) {
+    if (json is! Map || json['expiresInMs'] is! num) return null;
+    return OrderOffer('${json['offerId']}', clock.now().add(Duration(milliseconds: (json['expiresInMs'] as num).round())));
+  }
+
+  Duration get remaining {
+    final left = endsAt.difference(clock.now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  bool get isOver => remaining == Duration.zero;
+}
 
 class DeliveryOrder {
   final String id;
@@ -56,8 +82,11 @@ class DeliveryOrder {
   final int? estimatedDeliveryTime;
   final List<OrderItem> items;
 
-  /// جاهزٌ بلا سائق: يراه سائقو النشاط ويسبق إليه أوّلهم
+  /// جاهزٌ ولم يُعيَّن لأحد بعد
   final bool isAvailable;
+
+  /// `null` إن كان خارج دورة العرض: في يده، أو من خادمٍ أقدم
+  final OrderOffer? offer;
   final bool pickedUp;
 
   /// التاجر وعد الزبون بمعاينة البضاعة قبل الدفع
@@ -93,6 +122,7 @@ class DeliveryOrder {
     this.estimatedDeliveryTime,
     this.items = const [],
     this.isAvailable = false,
+    this.offer,
     this.pickedUp = false,
     this.inspectionAllowed = false,
     this.isGift = false,
@@ -137,6 +167,7 @@ class DeliveryOrder {
         _ => null,
       },
       isAvailable: json['isAvailable'] == true,
+      offer: OrderOffer.parse(json['offer']),
       pickedUp: json['driverReachedAt'] != null,
       inspectionAllowed: _bool(json['inspectionAllowed']),
       isGift: _bool(json['isGift']),
@@ -176,6 +207,7 @@ class DeliveryOrder {
         estimatedDeliveryTime: estimatedDeliveryTime,
         items: items,
         isAvailable: isAvailable ?? this.isAvailable,
+        offer: offer,
         pickedUp: pickedUp ?? this.pickedUp,
         inspectionAllowed: inspectionAllowed,
         isGift: isGift,
@@ -210,7 +242,6 @@ class DeliveryOrder {
 
   bool get hasPickupPoint => restaurantLat != null && restaurantLng != null;
   bool get hasDropPoint => deliveryLat != null && deliveryLng != null;
-
 
   int get itemCount => items.fold(0, (sum, item) => sum + item.quantity);
 

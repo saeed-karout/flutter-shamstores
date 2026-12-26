@@ -69,6 +69,10 @@ class OrderService extends ChangeNotifier {
   final Set<String> _pickedUpLocally = {};
 
   final Set<String> _seen = {};
+
+  /// عروضٌ قال عنها «ليس الآن»: لا تعود ولو لم يصل الرفض إلى الخادم
+  final Set<String> _declined = {};
+  Timer? _offerEnd;
   final _newOrders = StreamController<DeliveryOrder>.broadcast();
 
   final Map<EarningsPeriod, DriverStats> _stats = {};
@@ -88,28 +92,41 @@ class OrderService extends ChangeNotifier {
   String? get acceptingId => _accepting?.id;
   String? get statsError => _statsError;
 
-  /// طلبٌ جديد، أو طلبٌ له صار جاهزاً — للتنبيه
+  /// طلبٌ يمكن قبوله وصل للتوّ، أو عاد إليه الدور فيه — للتنبيه
   Stream<DeliveryOrder> get newOrders => _newOrders.stream;
 
   /// «متصل» كما هو على الخادم. غير المتصل لا يرى طلباً ولا يقبله.
   bool get isOnline => _online;
 
-  /// معيَّنة له وتنتظر أن يبدأ نوبته. عددٌ لا قائمة.
+  /// جاهزةٌ تنتظر أن يبدأ سائقٌ نوبته. عددٌ لا قائمة.
   int get waiting => _online ? 0 : _waiting;
 
-  /// ما يُعرض الآن: خارج النوبة لا يبقى إلا ما يوصله، فالبضاعة في يده
-  Iterable<DeliveryOrder> get _visible => _online ? _orders : _orders.where((o) => o.isDelivering);
+  /// ما يُعرض الآن: ما يوصله، وما يمكن أن يقبله. طلبٌ يحضّره المحل بعد لا
+  /// فعل له فيه، وعرضٌ انتهت مهلته صار لغيره.
+  Iterable<DeliveryOrder> get _visible => _orders.where((o) => o.isDelivering || (_online && _isOpen(o)));
+
+  bool _isOpen(DeliveryOrder o) {
+    final offer = o.offer;
+    if (!o.isReady) return false;
+    // ضغط «اقبل» في آخر ثانية: يبقى أمامه حتى يعرف النتيجة
+    if (offer == null || acceptingId == o.id) return true;
+    return !offer.isOver && !_declined.contains(offer.id);
+  }
 
   Iterable<DeliveryOrder> get _working => _visible.where((o) => !outbox.isPending(o.id));
 
   /// ما في يد السائق الآن. القائمة لا المفرد: التاجر قد يعيّن أكثر من واحد.
   List<DeliveryOrder> get active => _working.where((o) => o.isDelivering).toList();
 
-  /// معيَّنة له وتنتظر المحل أو قبوله
+  /// عيّنه لها المحل وتنتظر قبوله
   List<DeliveryOrder> get assigned => _working.where((o) => !o.isAvailable && !o.isDelivering).toList();
 
-  /// البركة: جاهزة بلا سائق
+  /// جاهزة لم تُعيَّن لأحد
   List<DeliveryOrder> get available => _working.where((o) => o.isAvailable).toList();
+
+  /// العرض الذي تُعدّ مهلته الآن
+  DeliveryOrder? get pendingOffer =>
+      _working.where((o) => !o.isDelivering && o.offer != null && acceptingId != o.id).firstOrNull;
 
   PagedList<DeliveryOrder> history(HistoryFilter filter) => _history[filter]!;
   DriverStats? stats(EarningsPeriod period) => _stats[period];
@@ -226,13 +243,13 @@ class OrderService extends ChangeNotifier {
     }
   }
 
-  /// طلباته وحدها: العروض تتبدّل كل دقيقة، ولا يُحفظ زبونٌ لا يخصّه
+  /// ما في يده وحده: العروض عمرها ثوانٍ، ولا يُحفظ زبونٌ لا يخصّه
   Future<void> _save() async {
     if (_userId == null) return;
     final content = {
       'orders': [
         for (final row in _raw.values)
-          if (row['isAvailable'] != true) row,
+          if (row['status'] == 'delivering') row,
       ],
       'picked': _pickedUpLocally.toList(),
       'online': _online,
@@ -269,22 +286,35 @@ class OrderService extends ChangeNotifier {
     _orders = List.unmodifiable(unique.values);
     _raw = {for (final row in list.raw) '${row['id']}': row};
     if (list.online != null) _setPresence(list.online!);
-    _waiting = list.waiting ?? _orders.where((o) => !o.isAvailable && !o.isDelivering).length;
+    _waiting = list.waiting ?? _orders.where((o) => o.isReady).length;
 
     // بالمعرّف لا بالعدد: طلبٌ خرج وآخر دخل معاً لا يغيّران العدد، فكان
     // التنبيه يصمت عن الجديد
     //
-    // والمعيَّن له يُنبَّه مرّتين: حين يصل، وحين يجهز. الثانية هي لحظة
-    // تحرّكه، وكانت تمرّ صامتة لأنه «رآه» وهو قيد التحضير.
-    final fresh = <DeliveryOrder>[];
+    // والعرض يُنبَّه إليه كلّما عاد الدور، ولو كان أول ما يراه: له ثوانٍ
     for (final o in _visible) {
-      final first = _seen.add(o.id), ready = o.isReady && _seen.add('${o.id} ready');
-      if ((first || ready) && !o.isDelivering) fresh.add(o);
+      final first = _seen.add(o.offer?.id ?? o.id);
+      if (first && !o.isDelivering && (o.offer != null || (_loaded && !_quietNext))) _newOrders.add(o);
     }
-    if (_loaded && !_quietNext) fresh.forEach(_newOrders.add);
+    _watchOffers();
     _loaded = true;
     _quietNext = false;
     unawaited(_save());
+  }
+
+  /// يختفي العرض مع نهاية مهلته، ولو لم يصل خبرها من الخادم
+  void _watchOffers() {
+    _offerEnd?.cancel();
+    _offerEnd = null;
+    final open = [
+      for (final o in _orders)
+        if (o.isReady && o.offer != null && !o.offer!.isOver) o.offer!.remaining
+    ]..sort();
+    if (open.isEmpty) return;
+    _offerEnd = Timer(open.first, () {
+      notifyListeners();
+      _watchOffers();
+    });
   }
 
   void _setPresence(bool online) {
@@ -388,6 +418,19 @@ class OrderService extends ChangeNotifier {
       } on ApiFailure {
         return const ActionResult.failure('انقطع الاتصال قبل وصول الردّ. إن كان الطلب لك فسيظهر عند عودته');
       }
+    }
+  }
+
+  /// «ليس الآن»: يختفي فوراً، ويُعرض على غيره دون انتظار المهلة
+  Future<void> decline(String id) async {
+    final offer = _orders.where((o) => o.id == id).firstOrNull?.offer;
+    if (offer == null || acceptingId == id) return;
+    _declined.add(offer.id);
+    _remove(id);
+    try {
+      await api.post('/delivery/orders/$id/decline');
+    } on ApiFailure {
+      // المهلة تنتهي عند الخادم وحدها
     }
   }
 
@@ -529,6 +572,9 @@ class OrderService extends ChangeNotifier {
     _refreshing = null;
     _refreshAgain = false;
     _seen.clear();
+    _declined.clear();
+    _offerEnd?.cancel();
+    _offerEnd = null;
     _stats.clear();
     _pickedUpLocally.clear();
     for (final list in _history.values) {
@@ -542,6 +588,7 @@ class OrderService extends ChangeNotifier {
     outbox
       ..removeListener(notifyListeners)
       ..onDelivered = null;
+    _offerEnd?.cancel();
     _newOrders.close();
     for (final list in _history.values) {
       list.dispose();

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
@@ -40,6 +42,10 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _sheetMin = 0.30, _sheetInitial = 0.52, _sheetMax = 0.92;
   final _map = GlobalKey<ShamMapState>();
   final _driver = ValueNotifier<LatLng?>(null);
+  final _sheet = DraggableScrollableController();
+  late final OrderService _orders = context.read<OrderService>();
+  StreamSubscription<DeliveryOrder>? _incoming;
+  bool _raised = false;
   late final LocationService _location = context.read<LocationService>();
 
   @override
@@ -48,6 +54,22 @@ class _HomeScreenState extends State<HomeScreen> {
     _location.position.addListener(_onPosition);
     _onPosition();
     _location.locate();
+    _incoming = _orders.newOrders.listen((_) => _raise(true));
+    _orders.addListener(_onOrders);
+  }
+
+  void _onOrders() {
+    if (_raised && _orders.available.isEmpty && _orders.assigned.isEmpty) _raise(false);
+  }
+
+  /// زرّ القبول تحت طيّة اللوحة، والمهلة ثوانٍ: ترتفع له وتعود بعده
+  void _raise(bool up) {
+    _raised = up;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_sheet.isAttached) return;
+      _sheet.animateTo(up ? _sheetMax : _sheetInitial,
+          duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
+    });
   }
 
   void _onPosition() => _driver.value = _location.latLng;
@@ -55,6 +77,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _location.position.removeListener(_onPosition);
+    _incoming?.cancel();
+    _orders.removeListener(_onOrders);
+    _sheet.dispose();
     _driver.dispose();
     super.dispose();
   }
@@ -166,6 +191,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         DraggableScrollableSheet(
+          controller: _sheet,
           initialChildSize: _sheetInitial,
           minChildSize: _sheetMin,
           maxChildSize: _sheetMax,
@@ -212,9 +238,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   List<Widget> _content(OrderService orders, DriverSession session, DeliveryOutbox outbox, LatLng? me) {
     final active = orders.active;
-    // ما يحضّره المحل بعد لا فعل فيه الآن: ينزل تحت ما يمكن قبوله
-    final assigned = orders.assigned.where((o) => o.isReady).toList();
-    final preparing = orders.assigned.where((o) => !o.isReady).toList();
+    final assigned = orders.assigned;
     final offers = _sorted(orders.available);
     final accepting = orders.acceptingId;
     const gap = SizedBox(height: 12);
@@ -226,12 +250,9 @@ class _HomeScreenState extends State<HomeScreen> {
             order: o,
             driver: me,
             accepting: accepting == o.id,
-            blockedReason: active.isNotEmpty
-                ? 'أكمل طلبك الحالي لتقبل هذا'
-                : !o.isReady
-                    ? 'المحل يحضّره. تقبله حين يجهز'
-                    : null,
+            blockedReason: active.isNotEmpty ? 'أكمل طلبك الحالي لتقبل هذا' : null,
             onAccept: accepting != null ? null : () => acceptOrder(context, o.id),
+            onDecline: () => orders.decline(o.id),
             onOpen: () => _open(o),
           ),
         );
@@ -267,24 +288,25 @@ class _HomeScreenState extends State<HomeScreen> {
         for (final o in active) ...[ActiveCard(order: o, driver: me, onOpen: () => _open(o)), gap],
         if (assigned.isNotEmpty) _heading('معيّنة لك', assigned.length),
         ...assigned.map(offer),
-        if (offers.isNotEmpty) _heading(me == null ? 'طلبات متاحة' : 'طلبات متاحة، الأقرب أولاً', offers.length),
+        if (offers.length == 1)
+          _heading('طلب جديد لك')
+        else if (offers.isNotEmpty)
+          _heading(me == null ? 'طلبات متاحة' : 'طلبات متاحة، الأقرب أولاً', offers.length),
         ...offers.map(offer),
-        if (preparing.isNotEmpty) _heading('يحضّرها المحل لك', preparing.length),
-        ...preparing.map(offer),
         // خارج النوبة تُقال الحال ولو كان في يده طلبٌ يوصله
         if (session.isSwitching && offers.isEmpty && assigned.isEmpty)
           const SkeletonList(count: 1, height: 190)
-        else if (!session.isOnline || (active.isEmpty && assigned.isEmpty && preparing.isEmpty && offers.isEmpty))
+        else if (!session.isOnline || (active.isEmpty && assigned.isEmpty && offers.isEmpty))
           session.isOnline
               ? const MessageState(
                   icon: Icons.radar_rounded,
                   title: 'لا طلبات الآن',
-                  body: 'أبقِ التطبيق متصلاً. نرنّ لك لحظة وصول طلب، حتى والشاشة مقفلة.')
+                  body: 'أبقِ التطبيق متصلاً. نرنّ لك حين يصل طلب، ولك 20 ثانية لقبوله.')
               : MessageState(
                   icon: Icons.nights_stay_outlined,
                   title: 'أنت خارج النوبة',
                   body: orders.waiting > 0
-                      ? '${counted(orders.waiting, 'طلب معيّن', 'طلبان معيّنان', 'طلبات معيّنة')} لك بانتظار أن تبدأ نوبتك.'
+                      ? '${counted(orders.waiting, 'طلب جاهز ينتظر', 'طلبان جاهزان ينتظران', 'طلبات جاهزة تنتظر')} سائقاً. ابدأ نوبتك ليصلك.'
                       : 'لا تظهر لك طلبات ولا تُقبل حتى تبدأ نوبتك.',
                   action: 'ابدأ النوبة',
                   onAction: session.isSwitching ? null : () => _toggle(true)),
@@ -292,9 +314,9 @@ class _HomeScreenState extends State<HomeScreen> {
     ];
   }
 
-  Widget _heading(String title, int count) => Padding(
+  Widget _heading(String title, [int? count]) => Padding(
         padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
-        child: Text('$title ($count)', style: Theme.of(context).textTheme.titleMedium),
+        child: Text(count == null ? title : '$title ($count)', style: Theme.of(context).textTheme.titleMedium),
       );
 }
 

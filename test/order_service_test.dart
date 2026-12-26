@@ -1,5 +1,6 @@
 // السباقات والتكرار: كل حالةٍ مئة مرّة، بزمن وصولٍ عشوائي.
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sham_delivery/services/delivery_outbox.dart';
 import 'package:sham_delivery/services/order_service.dart';
@@ -47,7 +48,7 @@ void main() {
       await d.fetchOnline();
       final rings = <String>[];
       d.newOrders.listen((o) => rings.add(o.id));
-      expect((d.isOnline, d.available.length, d.assigned.length, d.waiting), (false, 0, 0, 1), reason: 'الجولة $round');
+      expect((d.isOnline, d.available.length, d.assigned.length, d.waiting), (false, 0, 0, 2), reason: 'الجولة $round');
       expect(d.find('o'), isNull);
       expect((await d.accept('o')).ok, isFalse);
       expect(server.count('/accept'), 0);
@@ -153,18 +154,92 @@ void main() {
     expect(alerts, ['b']);
   });
 
-  test('المعيَّن له يُنبَّه حين يصل وحين يجهز، لا أكثر', () async {
+  test('ما يحضّره المحل بعد لا يظهر ولا يرنّ، ولو عيّنه له', () async {
     final server = FakeServer();
     final d = await driver(server, 'd1');
     final alerts = <String>[];
     d.newOrders.listen((o) => alerts.add('${o.id} ${o.status}'));
     server.addOrder('a', driver: 'd1', status: 'preparing');
+    server.addOrder('p', driver: 'd1', status: 'pending');
     await d.refresh();
+    expect((d.assigned.length, d.available.length, d.find('a')), (0, 0, null));
     server.orders['a']!['status'] = 'ready';
     await d.refresh();
     await d.refresh();
     await settle();
-    expect(alerts, ['a preparing', 'a ready']);
+    expect(alerts, ['a ready']);
+  });
+
+  test('العرض يختفي مع مهلته، ويرنّ من جديد حين يعود الدور', () {
+    fakeAsync((async) {
+      final server = FakeServer(maxDelayMs: 0)
+        ..addOrder('o')
+        ..offDuty.add('d1');
+      late OrderService d;
+      driver(server, 'd1').then((v) => d = v);
+      async.elapse(const Duration(seconds: 1));
+      final rings = <String>[];
+      d.newOrders.listen((o) => rings.add(o.offer!.id));
+
+      // أُرسل الطلب وهو غير متصل: يصله لحظة اتصاله، ويرنّ له
+      server.offer('o', 'd1');
+      d.setOnline(true);
+      async.elapse(const Duration(seconds: 1));
+      expect((d.available.single.id, d.pendingOffer?.id, rings.length), ('o', 'o', 1));
+      d.refresh();
+      async.elapse(const Duration(seconds: 17));
+      expect((d.available.length, rings.length), (1, 1), reason: 'تحديث القائمة لا يعيد الرنين');
+
+      async.elapse(const Duration(seconds: 3));
+      expect(d.available, isEmpty, reason: 'انتهت المهلة، ولا خبر من الخادم');
+      server.offer('o', 'd1');
+      d.refresh();
+      async.elapse(const Duration(seconds: 1));
+      expect((d.available.length, rings.toSet().length), (1, 2));
+      d.dispose();
+    });
+  });
+
+  test('«ليس الآن» ×100: لا يعود العرض نفسه ولو ضاع الرفض، ويعود الطلب بعرضٍ جديد', () async {
+    for (var round = 0; round < 100; round++) {
+      final server = FakeServer(seed: round, maxDelayMs: 2)
+        ..addOrder('o')
+        ..offer('o', 'd1');
+      final d = await driver(server, 'd1');
+      await d.fetchOnline();
+      if (round.isOdd) server.failBefore = (_, path) => path.endsWith('/decline');
+      final refreshing = d.refresh();
+      final declining = d.decline('o');
+      expect(d.available, isEmpty);
+      await Future.wait([refreshing, declining]);
+      await d.refresh();
+      expect(d.available, isEmpty, reason: 'الجولة $round');
+      server.offer('o', 'd1');
+      await d.refresh();
+      expect(d.available.length, 1);
+      d.dispose();
+    }
+  });
+
+  test('قبولٌ عند نهاية المهلة ×100: إمّا له وإمّا يُقال لماذا، ولا يبقى معلّقاً', () async {
+    for (var round = 0; round < 100; round++) {
+      final server = FakeServer(seed: round, maxDelayMs: 2)
+        ..addOrder('o')
+        ..offer('o', 'd1');
+      final d = await driver(server, 'd1');
+      await d.fetchOnline();
+      final accepting = d.accept('o');
+      final passing = Future<void>.delayed(Duration(microseconds: round * 30), () {
+        if (server.orders['o']!['assignedDriverId'] == null) server.offer('o', 'd2');
+      });
+      final result = await accepting;
+      await passing;
+      await d.refresh();
+      final mine = server.orders['o']!['assignedDriverId'] == 'd1';
+      expect((result.ok, d.active.length, d.available.length), (mine, mine ? 1 : 0, 0), reason: 'الجولة $round');
+      if (!mine) expect(result.message, contains('مهلة'));
+      d.dispose();
+    }
   });
 
   test('صفٌّ فاسد لا يُخفي البقية', () async {

@@ -34,6 +34,19 @@ class PushService {
     enableVibration: true,
   );
 
+  /// عرضُ طلبٍ مهلته ثوانٍ: نغمةٌ أطول، مستقلّة عن بقية الإشعارات.
+  /// المعرّف يطابق `ANDROID_OFFERS_CHANNEL` في الخادم.
+  static const AndroidNotificationChannel _offersChannel = AndroidNotificationChannel(
+    'sham_offers_v1',
+    'طلب جديد بانتظار قبولك',
+    description: 'يرنّ حين يُعرض عليك طلب، ولك 20 ثانية لقبوله',
+    importance: Importance.max,
+    playSound: true,
+    sound: RawResourceAndroidNotificationSound('order_offer'),
+    audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+    enableVibration: true,
+  );
+
   static bool _initialized = false;
 
   static void Function(Map<String, dynamic> data)? _onOpened;
@@ -90,9 +103,9 @@ class PushService {
         },
       );
 
-      await _local
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-          ?.createNotificationChannel(_ordersChannel);
+      final android = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      await android?.createNotificationChannel(_ordersChannel);
+      await android?.createNotificationChannel(_offersChannel);
 
       // أندرويد ١٣ فما فوق يمنع الإشعارات حتى يأذن المستخدم صراحةً
       await FirebaseMessaging.instance.requestPermission(alert: true, badge: true, sound: true);
@@ -101,7 +114,8 @@ class PushService {
       // بأنفسنا، وإلا بدا التطبيق صامتاً وهو يستقبل
       FirebaseMessaging.onMessage.listen((message) {
         _received.add(null);
-        _showForeground(message);
+        // العرض يرنّ من التطبيق نفسه ما دام أمامه، فلا يُسمع مرّتين
+        if (message.data['type'] != 'new_order') _showForeground(message);
       });
 
       FirebaseMessaging.onBackgroundMessage(_backgroundHandler);
@@ -157,6 +171,47 @@ class PushService {
         iOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true),
       ),
     );
+  }
+
+  /// عرضٌ وصل والتطبيق خلف الشاشة. الوسم هو وسم إشعار الخادم: أيّهما وصل
+  /// ثانياً يحلّ محلّ الأول، فلا يرى السائق اثنين ولا يفوته إن تأخّر أحدهما.
+  static Future<void> showOffer(
+      {required String orderId, required String title, required String body, required Duration remaining}) async {
+    if (!_initialized) return;
+    try {
+      await _local.show(
+        id: 0,
+        title: title,
+        body: body,
+        payload: jsonEncode({'orderId': orderId, 'type': 'new_order'}),
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(
+            _offersChannel.id,
+            _offersChannel.name,
+            channelDescription: _offersChannel.description,
+            importance: Importance.max,
+            priority: Priority.max,
+            category: AndroidNotificationCategory.call,
+            tag: 'offer-$orderId',
+            onlyAlertOnce: true,
+            timeoutAfter: remaining.inMilliseconds,
+          ),
+          iOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true),
+        ),
+      );
+    } catch (e) {
+      debugPrint('showOffer failed: ${e.runtimeType}');
+    }
+  }
+
+  /// انتهى العرض أو قُبل: إشعارٌ يبقى يفتح طلباً لم يعد له
+  static Future<void> clearOffer(String orderId) async {
+    if (!_initialized) return;
+    try {
+      await _local.cancel(id: 0, tag: 'offer-$orderId');
+    } catch (e) {
+      debugPrint('clearOffer failed: ${e.runtimeType}');
+    }
   }
 
   static StreamSubscription<String>? _tokenRefresh;

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- الأصوات تُطلب بأسمائها من Dart ومن الخادم، فلا يرى المترجم من يستعملها
+     ويحذفها من نسخة النشر -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/notification,@raw/order_offer" />

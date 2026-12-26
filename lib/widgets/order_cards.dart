@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 
@@ -79,6 +81,7 @@ class OfferCard extends StatelessWidget {
 
   /// `null` حين لا يمكن القبول الآن، و[blockedReason] يقول لماذا
   final VoidCallback? onAccept;
+  final VoidCallback? onDecline;
   final String? blockedReason;
   final VoidCallback onOpen;
 
@@ -89,6 +92,7 @@ class OfferCard extends StatelessWidget {
     this.driver,
     this.accepting = false,
     this.onAccept,
+    this.onDecline,
     this.blockedReason,
   });
 
@@ -116,9 +120,83 @@ class OfferCard extends StatelessWidget {
         if (blockedReason != null)
           Text(blockedReason!, textAlign: TextAlign.center, style: text.bodySmall)
         else
-          BusyButton(label: 'اقبل الطلب', go: true, busy: accepting, onPressed: onAccept),
+          OfferActions(offer: order.offer, accepting: accepting, onAccept: onAccept, onDecline: onDecline),
       ]),
     );
+  }
+}
+
+/// القبول والرفض، والمهلة تُعدّ فوقهما
+class OfferActions extends StatelessWidget {
+  final OrderOffer? offer;
+  final bool accepting;
+  final VoidCallback? onAccept;
+  final VoidCallback? onDecline;
+
+  const OfferActions({super.key, this.offer, this.accepting = false, this.onAccept, this.onDecline});
+
+  @override
+  Widget build(BuildContext context) {
+    final accept = BusyButton(label: 'اقبل الطلب', go: true, busy: accepting, onPressed: onAccept);
+    final offer = this.offer;
+    if (offer == null) return accept;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      _OfferClock(key: ValueKey(offer.id), offer: offer),
+      const SizedBox(height: 10),
+      Row(children: [
+        Expanded(child: accept),
+        const SizedBox(width: 6),
+        TextButton(onPressed: accepting ? null : onDecline, child: const Text('ليس الآن')),
+      ]),
+    ]);
+  }
+}
+
+class _OfferClock extends StatefulWidget {
+  final OrderOffer offer;
+
+  const _OfferClock({super.key, required this.offer});
+
+  @override
+  State<_OfferClock> createState() => _OfferClockState();
+}
+
+class _OfferClockState extends State<_OfferClock> {
+  late final Timer _tick = Timer.periodic(const Duration(milliseconds: 200), (_) => setState(() {}));
+
+  @override
+  void initState() {
+    super.initState();
+    _tick;
+  }
+
+  @override
+  void dispose() {
+    _tick.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final left = widget.offer.remaining;
+    final seconds = (left.inMilliseconds / 1000).ceil();
+    final color = seconds <= 5 ? AppColors.error : AppColors.ink;
+    return Row(children: [
+      Expanded(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: (left.inMilliseconds / OrderOffer.length.inMilliseconds).clamp(0, 1).toDouble(),
+            minHeight: 8,
+            color: color,
+            backgroundColor: AppColors.line,
+          ),
+        ),
+      ),
+      const SizedBox(width: 10),
+      Text(counted(seconds, 'ثانية', 'ثانيتان', 'ثوانٍ'),
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: color)),
+    ]);
   }
 }
 
