@@ -6,6 +6,7 @@ import '../services/delivery_outbox.dart';
 import '../utils/constants.dart';
 import '../utils/formatters.dart';
 import '../utils/geo.dart';
+import 'order_money.dart';
 import 'ui.dart';
 
 extension OrderPlaces on DeliveryOrder {
@@ -15,12 +16,6 @@ extension OrderPlaces on DeliveryOrder {
   /// وجهة السائق الآن
   LatLng? get target => stage == TripStage.toCustomer ? dropPoint : pickupPoint;
 
-  String get paymentNote {
-    if (isPaid) return 'مدفوع';
-    if (paymentCollected) return 'تم التحصيل';
-    if (!needsCollection) return PaymentHelper.label(paymentMethod);
-    return 'اقبض ${Money.format(amountDue)}';
-  }
 }
 
 /// من أين وإلى أين، بخطٍّ يصلهما — ترتيب الرحلة لا جدول بيانات
@@ -103,28 +98,17 @@ class OfferCard extends StatelessWidget {
     return Panel(
       onTap: onOpen,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(Money.format(order.deliveryFee), style: text.headlineSmall?.copyWith(fontSize: 25))),
-              Text('رسوم التوصيل', style: text.bodySmall),
-            ]),
-          ),
-          const SizedBox(width: 10),
-          Text(DateFmt.relative(order.createdAt), style: text.bodySmall),
-        ]),
+        MoneyPair(order: order),
+        const SizedBox(height: 8),
+        MoneyEquation(order: order),
         const SizedBox(height: 14),
         RouteLines(order: order, driver: driver),
         const SizedBox(height: 14),
         Wrap(spacing: 6, runSpacing: 6, children: [
           if (!order.isAvailable)
             const Tag('عيّنك المحل', icon: Icons.push_pin_rounded, color: AppColors.info),
-          Tag(order.paymentNote,
-              icon: PaymentHelper.icon(order.paymentMethod),
-              color: order.needsCollection ? AppColors.warning : AppColors.success,
-              background: order.needsCollection ? AppColors.warningSoft : null),
+          Tag(DateFmt.relative(order.createdAt), icon: Icons.schedule_rounded),
+          Tag(PaymentHelper.label(order.paymentMethod), icon: PaymentHelper.icon(order.paymentMethod)),
           if (order.itemCount > 0) Tag(counted(order.itemCount, 'قطعة واحدة', 'قطعتان', 'قطع'), icon: Icons.shopping_bag_outlined),
           if (order.isGift) const Tag('هدية', icon: Icons.card_giftcard_rounded),
         ]),
@@ -164,7 +148,9 @@ class ActiveCard extends StatelessWidget {
         ]),
         const SizedBox(height: 14),
         RouteLines(order: order, driver: driver, light: true),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
+        MoneyPair(order: order),
+        const SizedBox(height: 14),
         BusyButton(label: 'تابع الرحلة', go: true, icon: Icons.navigation_rounded, onPressed: onOpen),
       ]),
     );
@@ -179,11 +165,29 @@ class OutboxCard extends StatelessWidget {
 
   const OutboxCard({super.key, required this.entry, required this.onRetry, required this.onDismiss});
 
+  static String _money(PendingDelivery entry) =>
+      entry.paymentMethod == null ? '' : ' وأخذت ${Money.format(entry.amount)}';
+
   @override
   Widget build(BuildContext context) {
     final rejected = entry.rejection != null;
     final text = Theme.of(context).textTheme;
-    final money = entry.paymentMethod == null ? '' : ' وقبضت ${Money.format(entry.amount)}';
+    // سُلّم وثبت، وبقيت صورته: لا يُقال «لم يُقبل التسليم»
+    final (title, body) = switch ((entry.completed, rejected)) {
+      (true, false) => (
+          'صورة الطلب #${entry.orderNumber} تُرفع',
+          'التسليم مسجّل. تصل الصورة حين تتحسّن الشبكة'
+        ),
+      (true, true) => ('لم تُرفع صورة الطلب #${entry.orderNumber}', '${entry.rejection}. التسليم نفسه مسجّل'),
+      (false, false) => (
+          'تسليم الطلب #${entry.orderNumber} محفوظ',
+          'سلّمته${_money(entry)}. يُرسل وحده عند عودة الاتصال'
+        ),
+      (false, true) => (
+          'لم يُقبل تسليم الطلب #${entry.orderNumber}',
+          '${entry.rejection}. سلّمته${_money(entry)}. راجع المحل قبل إخفائه'
+        ),
+    };
     return Panel(
       color: rejected ? const Color(0xFFFDEEEE) : AppColors.warningSoft,
       borderColor: rejected ? AppColors.error.withValues(alpha: 0.4) : AppColors.warning.withValues(alpha: 0.3),
@@ -195,16 +199,8 @@ class OutboxCard extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(
-                  rejected
-                      ? 'لم يُقبل تسليم الطلب #${entry.orderNumber}'
-                      : 'تسليم الطلب #${entry.orderNumber} محفوظ',
-                  style: text.titleMedium),
-              Text(
-                  rejected
-                      ? '${entry.rejection}. سلّمته$money — راجع المحل قبل إخفائه'
-                      : 'سلّمته$money. يُرسل وحده عند عودة الاتصال',
-                  style: text.bodySmall),
+              Text(title, style: text.titleMedium),
+              Text(body, style: text.bodySmall),
             ]),
           ),
         ]),

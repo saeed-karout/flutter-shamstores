@@ -12,7 +12,9 @@ import 'package:intl/intl.dart';
 class Money {
   static final NumberFormat _fmt = NumberFormat('#,##0', 'en');
 
-  static String format(num amount) => '${_fmt.format(amount.round())} ل.س';
+  /// علامة الاتجاه تُبقي الطالب قبل رقمه: بدونها يُقرأ «3,000-»
+  static String format(num amount) =>
+      '${amount.round() < 0 ? '\u200E' : ''}${_fmt.format(amount.round())} ل.س';
 }
 
 /// التاريخ بالعربية.

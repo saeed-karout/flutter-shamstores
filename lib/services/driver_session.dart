@@ -42,14 +42,17 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
   bool _needsLocation = false;
   bool _switching = false;
   bool _offlineNetwork = false;
+  bool _pushReady = false;
+  bool _contactsReady = false;
+  bool _catchingUp = false;
   Timer? _poll;
   final List<StreamSubscription<void>> _subs = [];
 
   bool get isOnline => orders.isOnline;
   bool get isSwitching => _switching;
 
-  /// الهاتف بلا شبكة إطلاقاً
-  bool get hasNoNetwork => _offlineNetwork;
+  /// لا شبكة في الهاتف، أو الشبكة موجودة ولا يصل عبرها شيء
+  bool get hasNoNetwork => _offlineNetwork || (orders.loaded && orders.error != null);
 
   void _onAuth() {
     if (auth.isAuthenticated && !_running) unawaited(_start());
@@ -75,28 +78,47 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _start() async {
     _running = true;
     WidgetsBinding.instance.addObserver(this);
-    await orders.outbox.open(auth.user!.id);
+    final userId = auth.user!.id;
+    await orders.outbox.open(userId);
+    if (_running) await orders.restore(userId);
     if (!_running) return;
 
     socket.connect(api.token!);
     _subs
       ..add(socket.orderChanges.listen((_) => _sync()))
       ..add(socket.notifications.listen((_) => inbox.refreshUnread()))
+      ..add(PushService.received.listen((_) {
+        if (!socket.isConnected) _sync();
+      }))
       ..add(Connectivity().onConnectivityChanged.listen(_onConnectivity));
 
     unawaited(auth.verify());
-    unawaited(PushService.registerToken(api));
     unawaited(inbox.refreshUnread());
     unawaited(orders.fetchStats());
     unawaited(orders.fetchOnline());
     unawaited(_sync());
-    unawaited(SupportContacts.load(api, auth.user!.id));
     _schedulePoll();
   }
 
-  Future<void> _sync() async {
-    await orders.flushOutbox();
-    await orders.refresh();
+  /// معاً لا بالتتابع: تسليمٌ عالق لا يؤخّر قائمة الطلبات. وحين يثبت تُحدَّث
+  /// القائمة وحدها.
+  Future<void> _sync({bool restart = false}) async {
+    unawaited(_catchUp());
+    await Future.wait([orders.outbox.flush(), orders.refresh(restart: restart)]);
+  }
+
+  /// ما فات عند الدخول لأن الشبكة كانت مقطوعة. كان رمز الإشعارات يُرسل مرّةً
+  /// واحدة، فإن ضاعت بقي السائق نوبةً كاملة بلا إشعار والشاشة مقفلة.
+  Future<void> _catchUp() async {
+    final user = auth.user;
+    if (_catchingUp || user == null) return;
+    _catchingUp = true;
+    try {
+      if (!_pushReady) _pushReady = await PushService.registerToken(api);
+      if (!_contactsReady) _contactsReady = await SupportContacts.load(api, user.id) != null;
+    } finally {
+      _catchingUp = false;
+    }
   }
 
   /// احتياطٌ للسوكِت: سريعٌ حين ينقطع، وبطيء حين يعمل — نوبةٌ كاملة من
@@ -115,7 +137,8 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
       _offlineNetwork = none;
       notifyListeners();
     }
-    if (!none) unawaited(_sync());
+    // النداء المعلّق على الشبكة السابقة مات معها
+    if (!none) unawaited(_sync(restart: true));
   }
 
   @override
@@ -166,7 +189,7 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
   static ActionResult _gaveUp() => const ActionResult.failure('');
 
   Future<void> _teardown() async {
-    _running = false;
+    _running = _pushReady = _contactsReady = false;
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     for (final sub in _subs) {

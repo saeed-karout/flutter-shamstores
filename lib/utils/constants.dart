@@ -19,8 +19,16 @@ class AppConfig {
   /// نمط خريطةٍ بديل (رابط `style.json`). فارغٌ يعني النمط المضمَّن.
   static const String mapStyleUrl = String.fromEnvironment('MAP_STYLE_URL');
 
-  static const Duration connectTimeout = Duration(seconds: 15);
-  static const Duration receiveTimeout = Duration(seconds: 30);
+  /// قصيرةٌ عمداً: شبكةٌ متوقّفة لا تردّ بعد عشرين ثانية ما لم تردّ قبلها،
+  /// والسائق واقفٌ ينتظر. ما لم يصل يُعاد وحده.
+  static const Duration connectTimeout = Duration(seconds: 10);
+  static const Duration receiveTimeout = Duration(seconds: 20);
+
+  /// القبول سباقٌ والسائق يحدّق في الزرّ
+  static const Duration urgentTimeout = Duration(seconds: 12);
+
+  /// صورةٌ على شبكة EDGE تحتاج دقيقةً ونصفاً، وترفع في الخلفية
+  static const Duration uploadTimeout = Duration(minutes: 4);
 }
 
 class AppRoutes {

@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api_client.dart';
 import '../core/paged_list.dart';
 import '../models/order_model.dart';
+import '../utils/constants.dart';
 import 'delivery_outbox.dart';
 
 class ActionResult {
@@ -19,14 +23,16 @@ enum HistoryFilter { all, delivered, cancelled }
 
 enum EarningsPeriod { today, week, month }
 
-typedef _OrderList = ({List<DeliveryOrder> rows, bool? online, int? waiting});
+typedef _OrderList = ({List<DeliveryOrder> rows, List<Map<String, dynamic>> raw, bool? online, int? waiting});
 
 class OrderService extends ChangeNotifier {
   final ApiClient api;
   final DeliveryOutbox outbox;
 
   OrderService(this.api, this.outbox) {
-    outbox.addListener(notifyListeners);
+    outbox
+      ..addListener(notifyListeners)
+      ..onDelivered = _afterDelivery;
   }
 
   static const pageSize = 20;
@@ -50,6 +56,13 @@ class OrderService extends ChangeNotifier {
 
   Future<void>? _refreshing;
   bool _refreshAgain = false;
+  CancelToken? _inFlight;
+
+  /// الصفوف كما وصلت، لتُحفظ على الهاتف
+  Map<String, Map<String, dynamic>> _raw = {};
+  String? _userId;
+  String? _saved;
+  DateTime? _updatedAt;
 
   ({String id, Future<ActionResult> future})? _accepting;
   final Map<String, Future<ActionResult>> _pickingUp = {};
@@ -69,6 +82,9 @@ class OrderService extends ChangeNotifier {
   bool get loaded => _loaded;
   bool get loading => _loading;
   String? get error => _error;
+
+  /// متى وصلت القائمة المعروضة من الخادم
+  DateTime? get updatedAt => _updatedAt;
   String? get acceptingId => _accepting?.id;
   String? get statsError => _statsError;
 
@@ -115,10 +131,13 @@ class OrderService extends ChangeNotifier {
   ///
   /// السوكِت قد يبثّ عشرات الأحداث في ثانية. كان كلٌّ منها يطلق ثلاثة
   /// نداءات، وتصل ردودها بغير ترتيبها فتعود القائمة إلى حالةٍ أقدم.
-  Future<void> refresh() {
+  ///
+  /// [restart] حين تعود الشبكة: النداء المعلّق على اتصالٍ مات يُترك ولا يُنتظر.
+  Future<void> refresh({bool restart = false}) {
     final running = _refreshing;
     if (running != null) {
       _refreshAgain = true;
+      if (restart) _inFlight?.cancel();
       return running;
     }
     late final Future<void> future;
@@ -136,7 +155,7 @@ class OrderService extends ChangeNotifier {
       _refreshAgain = false;
       final revision = _revision;
       try {
-        final list = await _loadOrders();
+        final list = await _loadOrders(cancel: _inFlight = CancelToken());
         if (epoch != _epoch) return;
         if (revision != _revision) {
           _refreshAgain = true;
@@ -146,6 +165,7 @@ class OrderService extends ChangeNotifier {
         _error = null;
       } catch (e) {
         if (epoch != _epoch) return;
+        if (_refreshAgain && (_inFlight?.isCancelled ?? false)) continue;
         _error = ApiFailure.from(e, fallback: 'تعذّر تحميل الطلبات').message;
       }
     } while (_refreshAgain);
@@ -154,15 +174,76 @@ class OrderService extends ChangeNotifier {
     unawaited(_retryPickups());
   }
 
-  Future<_OrderList> _loadOrders() async {
-    final res = await api.get('/delivery/driver/orders');
+  Future<_OrderList> _loadOrders({Duration? timeout, CancelToken? cancel}) async {
+    final res = await api.get('/delivery/driver/orders', timeout: timeout, cancel: cancel);
     final meta = res['meta'] is Map ? res['meta'] as Map : const {};
+    _updatedAt = DateTime.now();
     return (
       rows: _parse(res['data']),
+      raw: _maps(res['data']),
       // خادمٌ أقدم لا يرسلهما: يبقى الحضور كما عرفناه، والعدد يُحسب مما وصل
       online: meta['isOnline'] as bool?,
       waiting: (meta['waiting'] as num?)?.toInt(),
     );
+  }
+
+  static List<Map<String, dynamic>> _maps(Object? rows) => [
+        for (final row in rows is List ? rows : const [])
+          if (row is Map) Map<String, dynamic>.from(row),
+      ];
+
+  // ─── ما يبقى على الهاتف ───
+
+  String get _cacheKey => 'driver_orders_$_userId';
+
+  /// يستعيد ما كان في يد السائق قبل أن يُغلق التطبيق.
+  ///
+  /// أندرويد يقتل التطبيق في الخلفية، والشبكة مقطوعة: كان السائق يفتحه فلا
+  /// يجد عنوان الزبون ولا رقمه وهو يحمل طلبه.
+  Future<void> restore(String userId) async {
+    _userId = userId;
+    final epoch = _epoch;
+    try {
+      final text = (await SharedPreferences.getInstance()).getString(_cacheKey);
+      if (text == null || epoch != _epoch || _loaded) return;
+      final json = jsonDecode(text) as Map;
+      final at = DateTime.parse(json['at'] as String);
+      if (DateTime.now().difference(at) > const Duration(hours: 24)) return;
+      _pickedUpLocally.addAll([for (final id in json['picked'] as List) '$id']);
+      _apply((
+        rows: _parse(json['orders']),
+        raw: _maps(json['orders']),
+        online: json['online'] == true,
+        waiting: (json['waiting'] as num?)?.toInt(),
+      ));
+      _updatedAt = at;
+      _saved = null;
+      // أول قائمةٍ من الخادم بعدها ليست «جديدة»
+      _quietNext = true;
+      notifyListeners();
+    } catch (e) {
+      debugPrint('orders cache unreadable: ${e.runtimeType}');
+    }
+  }
+
+  /// طلباته وحدها: العروض تتبدّل كل دقيقة، ولا يُحفظ زبونٌ لا يخصّه
+  Future<void> _save() async {
+    if (_userId == null) return;
+    final content = {
+      'orders': [
+        for (final row in _raw.values)
+          if (row['isAvailable'] != true) row,
+      ],
+      'picked': _pickedUpLocally.toList(),
+      'online': _online,
+      'waiting': _waiting,
+    };
+    final text = jsonEncode(content);
+    if (text == _saved) return;
+    _saved = text;
+    final key = _cacheKey;
+    final at = (_updatedAt ?? DateTime.now()).toIso8601String();
+    await (await SharedPreferences.getInstance()).setString(key, jsonEncode({...content, 'at': at}));
   }
 
   /// صفّاً صفّاً: حقلٌ فاسد في طلبٍ واحد لا يُخفي البقية
@@ -186,6 +267,7 @@ class OrderService extends ChangeNotifier {
       unique[order.id] = _pickedUpLocally.contains(order.id) ? order.copyWith(pickedUp: true) : order;
     }
     _orders = List.unmodifiable(unique.values);
+    _raw = {for (final row in list.raw) '${row['id']}': row};
     if (list.online != null) _setPresence(list.online!);
     _waiting = list.waiting ?? _orders.where((o) => !o.isAvailable && !o.isDelivering).length;
 
@@ -202,6 +284,7 @@ class OrderService extends ChangeNotifier {
     if (_loaded && !_quietNext) fresh.forEach(_newOrders.add);
     _loaded = true;
     _quietNext = false;
+    unawaited(_save());
   }
 
   void _setPresence(bool online) {
@@ -271,8 +354,11 @@ class OrderService extends ChangeNotifier {
   Future<ActionResult> _accept(String id) async {
     final epoch = _epoch;
     try {
-      await api.post('/delivery/orders/$id/accept');
-      if (epoch == _epoch) _mutate(id, (o) => o.copyWith(status: 'delivering', isAvailable: false));
+      await api.post('/delivery/orders/$id/accept', timeout: AppConfig.urgentTimeout);
+      if (epoch == _epoch) {
+        _raw[id]?.addAll({'status': 'delivering', 'isAvailable': false});
+        _mutate(id, (o) => o.copyWith(status: 'delivering', isAvailable: false));
+      }
       unawaited(refresh());
       return const ActionResult.success();
     } on ApiFailure catch (e) {
@@ -288,7 +374,7 @@ class OrderService extends ChangeNotifier {
       // الردّ ضاع، أو قال «لديك طلب قيد التوصيل» لأن هذا الطلب نفسه صار له
       // في محاولةٍ سابقة. القائمة على الخادم هي الحكم.
       try {
-        final list = await _loadOrders();
+        final list = await _loadOrders(timeout: AppConfig.urgentTimeout);
         if (epoch != _epoch) return const ActionResult.failure('انتهت الجلسة');
         _revision++;
         _apply(list);
@@ -359,21 +445,12 @@ class OrderService extends ChangeNotifier {
       amount: order.amountDue,
       proofPath: proofPath,
     ));
-    if (outcome.result == DeliveryResult.delivered) _afterDelivery(order.id);
     if (outcome.result == DeliveryResult.rejected) unawaited(refresh());
     return outcome;
   }
 
-  /// يرسل ما علق ثم يحدّث الأرقام إن خرج منه شيء
-  Future<void> flushOutbox() async {
-    final before = outbox.entries.length;
-    if (before == 0) return;
-    await outbox.flush();
-    if (outbox.entries.length < before) _afterDelivery(null);
-  }
-
-  void _afterDelivery(String? id) {
-    if (id != null) _remove(id);
+  void _afterDelivery(String id) {
+    _remove(id);
     unawaited(refresh());
     unawaited(fetchStats());
     for (final list in _history.values) {
@@ -420,12 +497,15 @@ class OrderService extends ChangeNotifier {
   void _mutate(String id, DeliveryOrder Function(DeliveryOrder) update) {
     _revision++;
     _orders = List.unmodifiable(_orders.map((o) => o.id == id ? update(o) : o));
+    unawaited(_save());
     notifyListeners();
   }
 
   void _remove(String id) {
     _revision++;
     _orders = List.unmodifiable(_orders.where((o) => o.id != id));
+    _raw.remove(id);
+    unawaited(_save());
     notifyListeners();
   }
 
@@ -433,6 +513,15 @@ class OrderService extends ChangeNotifier {
   void reset() {
     _epoch++;
     _revision++;
+    _inFlight?.cancel();
+    if (_userId != null) {
+      // عناوين الزبائن لا تبقى على هاتفٍ خرج منه صاحبه
+      final key = _cacheKey;
+      unawaited(SharedPreferences.getInstance().then((prefs) => prefs.remove(key)));
+    }
+    _userId = _saved = null;
+    _updatedAt = null;
+    _raw = {};
     _orders = const [];
     _loaded = _loading = _online = _quietNext = false;
     _waiting = 0;
@@ -450,7 +539,9 @@ class OrderService extends ChangeNotifier {
 
   @override
   void dispose() {
-    outbox.removeListener(notifyListeners);
+    outbox
+      ..removeListener(notifyListeners)
+      ..onDelivered = null;
     _newOrders.close();
     for (final list in _history.values) {
       list.dispose();

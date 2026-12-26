@@ -94,20 +94,41 @@ void main() {
     expect(server.calls, isEmpty);
   });
 
-  test('صورة الإثبات تُرفع ويُربط رابطها، وفقدانها لا يوقف التسليم', () async {
+  test('الصورة تلحق التسليم ولا توقفه، ولا يُعاد رفعها إن ضاع ربطها', () async {
     final dir = await Directory.systemTemp.createTemp('proof');
     addTearDown(() => dir.delete(recursive: true));
     final photo = File('${dir.path}/p.jpg')..writeAsBytesSync([0xff, 0xd8]);
     final server = withOrder();
     final box = await open(server);
     final ok = await box.submit(PendingDelivery(orderId: 'o', orderNumber: '1', proofPath: photo.path, paymentMethod: 'cash'));
-    expect(ok.proofFailed, isFalse);
+    expect(ok.result, DeliveryResult.delivered);
+    await box.uploadProofs();
     expect(server.orders['o']!['proof'], 'https://img.test/p.jpg');
+    expect(box.isEmpty, isTrue);
 
     server.addOrder('p', driver: 'd1', status: 'delivering');
     final lost = await box
         .submit(PendingDelivery(orderId: 'p', orderNumber: '2', proofPath: '${dir.path}/none.jpg', paymentMethod: 'cash'));
     expect(lost.result, DeliveryResult.delivered);
-    expect(lost.proofFailed, isTrue);
+    await box.uploadProofs();
+    expect(box.entries.single.completed, isTrue);
+    expect(box.entries.single.rejection, contains('لم تعد على الجهاز'));
+    await box.remove('p');
+
+    // الرفع ينجح والربط ينقطع، ثم يُغلق التطبيق
+    server.addOrder('q', driver: 'd1', status: 'delivering');
+    server
+      ..calls.clear()
+      ..failBefore = (_, path) => path.endsWith('/proof');
+    final kept = File('${dir.path}/q.jpg')..writeAsBytesSync([0xff, 0xd8]);
+    await box.submit(PendingDelivery(orderId: 'q', orderNumber: '3', proofPath: kept.path, paymentMethod: 'cash'));
+    await box.uploadProofs();
+    expect(server.orders['q']!['status'], 'delivered');
+    final reopened = await open(server);
+    server.failBefore = null;
+    await reopened.flush();
+    await reopened.uploadProofs();
+    expect(server.orders['q']!['proof'], isNotNull);
+    expect((server.count('/upload'), server.completions['q'], reopened.isEmpty), (1, 1, true));
   });
 }

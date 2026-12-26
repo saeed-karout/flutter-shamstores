@@ -45,7 +45,14 @@ void main() {
     expect(find.text('5,000 ل.س'), findsNothing, reason: 'غير المتصل لا يرى طلباً');
     await app.tap('ابدأ النوبة');
     expect(server.offDuty, isEmpty);
+    // المبالغ الأربعة على العرض نفسه، قبل أن يقبل
+    expect(find.text('تأخذ من العميل'), findsOneWidget);
+    expect(find.text('50,000 ل.س'), findsNWidgets(2), reason: 'ما يأخذه، وإجمالي الطلب');
+    expect(find.text('أجرتك'), findsOneWidget);
     expect(find.text('5,000 ل.س'), findsWidgets);
+    expect(find.text('ثمن المنتجات'), findsOneWidget);
+    expect(find.text('45,000 ل.س'), findsOneWidget);
+    expect(find.text('إجمالي الطلب'), findsOneWidget);
     expect(find.textContaining('0933000000'), findsNothing, reason: 'رقم الزبون لا يظهر قبل القبول');
 
     await app.tap('اقبل الطلب');
@@ -71,6 +78,8 @@ void main() {
     await app.slide('اسحب: سلّمت الطلب');
     await app.slide('اسحب: قبضت 50,000 ل.س');
     expect(find.text('سُلّم الطلب'), findsOneWidget);
+    expect(find.textContaining('أخذت من العميل 50,000 ل.س'), findsOneWidget);
+    expect(find.textContaining('أجرتك 5,000 ل.س'), findsOneWidget);
     expect((server.collections['o'], server.completions['o']), (1, 1));
 
     await app.tap('عُد إلى الطلبات');
@@ -206,6 +215,43 @@ void main() {
     await app.stop();
   });
 
+  testWidgets('شبكةٌ متوقّفة عند الباب: لا ينتظر، ويُرسل وحده', (tester) async {
+    final server = FakeServer()
+      ..addOrder('o', driver: 'd1', status: 'delivering', extra: {'driverReachedAt': '2026-01-01T00:00:00Z'});
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    await app.tap('تابع الرحلة');
+    app.geo.moveTo(33.505, 36.255);
+    await app.settle();
+    server.stalled = true;
+    await app.slide('اسحب: سلّمت الطلب');
+    await app.slide('اسحب: قبضت 50,000 ل.س');
+    await app.settle(8000);
+    expect(find.text('التسليم محفوظ'), findsOneWidget, reason: 'ثماني ثوانٍ لا نصف دقيقة');
+    await app.tap('عُد إلى الطلبات');
+    expect(find.textContaining('أخذت 50,000 ل.س'), findsOneWidget);
+    server.stalled = false;
+    await app.settle(3000);
+    expect((server.collections['o'], server.completions['o']), (1, 1));
+    expect(find.textContaining('محفوظ'), findsNothing);
+    await app.stop();
+  });
+
+  testWidgets('أُغلق التطبيق في منتصف الرحلة وفُتح بلا إنترنت: الطلب ورقم العميل باقيان', (tester) async {
+    final server = FakeServer()..addOrder('o', driver: 'd1', status: 'delivering');
+    var app = await TestApp.start(tester, server);
+    await app.login();
+    await app.stop();
+    server.offline = true;
+    app = await TestApp.start(tester, server, keepStorage: true);
+    expect(find.text('متصل، تصلك الطلبات'), findsOneWidget);
+    expect(find.textContaining('الإنترنت مقطوع أو ضعيف'), findsOneWidget);
+    await app.tap('تابع الرحلة');
+    await app.tap('اتصل');
+    expect(find.textContaining('0933000000'), findsOneWidget);
+    await app.stop();
+  });
+
   testWidgets('انتهت الجلسة والرحلة مفتوحة: تُغلق ويُقال السبب', (tester) async {
     final server = FakeServer()..addOrder('o', driver: 'd1', status: 'delivering');
     final app = await TestApp.start(tester, server);
@@ -268,7 +314,7 @@ void main() {
       await app.tap('علّمها مقروءة');
       await app.tap(find.byType(BackButton));
 
-      await tester.drag(find.text('رسوم التوصيل').first, const Offset(0, -300));
+      await tester.drag(find.text('أجرتك').first, const Offset(0, -300));
       await app.settle();
       await app.tap('اقبل الطلب');
       await app.tap(find.byTooltip('تفاصيل الطلب'));

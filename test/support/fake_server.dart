@@ -31,6 +31,9 @@ class FakeServer implements HttpClientAdapter {
 
   bool offline = false;
 
+  /// الشبكة متوقّفة: لا ردّ ولا خطأ حتى تعود
+  bool stalled = false;
+
   /// يُنفَّذ الطلب ثم يضيع ردّه
   bool Function(String method, String path)? loseResponse;
   bool Function(String method, String path)? failBefore;
@@ -82,6 +85,9 @@ class FakeServer implements HttpClientAdapter {
     Never drop() => throw DioException.connectionError(requestOptions: options, reason: 'test');
 
     await _wait();
+    while (stalled) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
     if (offline) drop();
     if (failBefore?.call(method, path) ?? false) drop();
     final driver = (options.headers['Authorization'] as String?)?.replaceFirst('Bearer ', '');
@@ -198,7 +204,8 @@ class FakeServer implements HttpClientAdapter {
         order['driverReachedAt'] ??= DateTime.now().toUtc().toIso8601String();
         return ok();
       case 'proof':
-        order['proof'] = (options.data as Map)['imageUrl'];
+        if (!mine || !const {'delivering', 'delivered'}.contains(order['status'])) return no(404, 'الطلب غير موجود');
+        order['proof'] ??= (options.data as Map)['imageUrl'];
         return ok();
       case 'confirm-payment':
         if (!mine || order['status'] != 'delivering') return no(404, 'الطلب غير موجود');

@@ -259,7 +259,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 onAction: orders.refresh)
       else ...[
         if (orders.error != null) ...[
-          Text('${orders.error}. هذه آخر قائمة وصلت', style: Theme.of(context).textTheme.bodySmall),
+          Text(
+              '${orders.error}. هذه آخر قائمة وصلت ${DateFmt.relative(orders.updatedAt?.toIso8601String())}، ونحاول وحدنا',
+              style: Theme.of(context).textTheme.bodySmall),
           gap,
         ],
         for (final o in active) ...[ActiveCard(order: o, driver: me, onOpen: () => _open(o)), gap],
@@ -394,7 +396,7 @@ class _OfflineBanner extends StatelessWidget {
           Icon(Icons.wifi_off_rounded, size: 20, color: AppColors.warning),
           SizedBox(width: 10),
           Expanded(
-              child: Text('لا إنترنت. ما تسلّمه يُحفظ ويُرسل لاحقاً',
+              child: Text('الإنترنت مقطوع أو ضعيف. ما تسلّمه يُحفظ ويُرسل وحده',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
         ]),
       );

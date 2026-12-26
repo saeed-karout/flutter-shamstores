@@ -190,6 +190,13 @@ class DeliveryOrder {
   /// ما يقبضه السائق: الإجمالي ناقصاً عربوناً دُفع مسبقاً
   double get amountDue => (total - depositPaid).clamp(0, double.infinity).toDouble();
 
+  /// ثمن المنتجات قبل الخصم. الطلبات القديمة بلا `subtotal`، فيُستخرج.
+  double get productsTotal => subtotal > 0 ? subtotal : total - deliveryFee + discountAmount;
+
+  /// ما في الإجمالي ولا يفسّره منتجٌ ولا خصمٌ ولا توصيل. صفرٌ في العادة، وإن
+  /// وُجد يُعرض سطراً بدل أن يرى السائق جمعاً لا يستقيم.
+  double get otherCharges => total - (productsTotal - discountAmount + deliveryFee);
+
   TripStage get stage => switch (status) {
         'delivering' => pickedUp ? TripStage.toCustomer : TripStage.toPickup,
         'delivered' || 'served' || 'cancelled' => TripStage.done,

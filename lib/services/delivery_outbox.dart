@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api_client.dart';
+import '../utils/constants.dart';
 
 /// تسليمٌ وقع عند الباب ولم يُثبَّت على الخادم بعد.
 class PendingDelivery {
@@ -19,9 +20,13 @@ class PendingDelivery {
   final String? paymentMethod;
   final double amount;
   final String? proofPath;
-  final bool proofDone;
-  final bool proofFailed;
+
+  /// رابط الصورة بعد رفعها: انقطاعٌ بعد الرفع لا يعيد رفعها من باقة السائق
+  final String? proofUrl;
   final bool collected;
+
+  /// التسليم ثابتٌ على الخادم، وبقيت الصورة وحدها
+  final bool completed;
 
   /// سبب رفض الخادم النهائي. يبقى ظاهراً للسائق: مالٌ قبضه لا يُمحى بصمت.
   final String? rejection;
@@ -32,17 +37,17 @@ class PendingDelivery {
     this.paymentMethod,
     this.amount = 0,
     this.proofPath,
-    this.proofDone = false,
-    this.proofFailed = false,
+    this.proofUrl,
     this.collected = false,
+    this.completed = false,
     this.rejection,
   });
 
   PendingDelivery copyWith({
     String? proofPath,
-    bool? proofDone,
-    bool? proofFailed,
+    String? proofUrl,
     bool? collected,
+    bool? completed,
     String? rejection,
     bool clearRejection = false,
   }) =>
@@ -52,9 +57,9 @@ class PendingDelivery {
         paymentMethod: paymentMethod,
         amount: amount,
         proofPath: proofPath ?? this.proofPath,
-        proofDone: proofDone ?? this.proofDone,
-        proofFailed: proofFailed ?? this.proofFailed,
+        proofUrl: proofUrl ?? this.proofUrl,
         collected: collected ?? this.collected,
+        completed: completed ?? this.completed,
         rejection: clearRejection ? null : rejection ?? this.rejection,
       );
 
@@ -64,9 +69,9 @@ class PendingDelivery {
         'paymentMethod': paymentMethod,
         'amount': amount,
         'proofPath': proofPath,
-        'proofDone': proofDone,
-        'proofFailed': proofFailed,
+        'proofUrl': proofUrl,
         'collected': collected,
+        'completed': completed,
         'rejection': rejection,
       };
 
@@ -76,9 +81,9 @@ class PendingDelivery {
         paymentMethod: json['paymentMethod'] as String?,
         amount: (json['amount'] as num?)?.toDouble() ?? 0,
         proofPath: json['proofPath'] as String?,
-        proofDone: json['proofDone'] == true,
-        proofFailed: json['proofFailed'] == true,
+        proofUrl: json['proofUrl'] as String?,
         collected: json['collected'] == true,
+        completed: json['completed'] == true,
         rejection: json['rejection'] as String?,
       );
 }
@@ -89,10 +94,7 @@ class DeliveryOutcome {
   final DeliveryResult result;
   final String? message;
 
-  /// سُلّم الطلب لكن صورة الإثبات لم تُحفظ
-  final bool proofFailed;
-
-  const DeliveryOutcome(this.result, {this.message, this.proofFailed = false});
+  const DeliveryOutcome(this.result, {this.message});
 }
 
 /// صندوق صادر للتسليمات.
@@ -103,15 +105,26 @@ class DeliveryOutcome {
 ///
 /// الإعادة آمنة: التحصيل عند الخادم سطرٌ واحد لكل طلب، والإكمال المكرّر
 /// يردّ نجاحاً بلا أثر.
+///
+/// **المال والتسليم أولاً، والصورة بعدهما:** نداءان من مئتي بايت يعبران شبكةً
+/// لا تعبرها صورة. كانت الصورة تُرفع أولاً، فتنتهي مهلتها كل مرّة ولا يصل
+/// التسليم أبداً.
 class DeliveryOutbox extends ChangeNotifier {
   final ApiClient api;
 
-  DeliveryOutbox(this.api);
+  /// كم يقف السائق أمام الشاشة قبل أن يُقال له «محفوظ» ويكمل طريقه
+  final Duration patience;
+
+  DeliveryOutbox(this.api, {this.patience = const Duration(seconds: 8)});
+
+  /// ثبت التسليم على الخادم، الآن أو بعد ساعة
+  void Function(String orderId)? onDelivered;
 
   String? _userId;
   final Map<String, PendingDelivery> _entries = {};
   final Map<String, Future<DeliveryOutcome>> _sending = {};
   Future<void>? _flushing;
+  Future<void>? _uploading;
 
   List<PendingDelivery> get entries => List.unmodifiable(_entries.values);
   bool get isEmpty => _entries.isEmpty;
@@ -152,13 +165,20 @@ class DeliveryOutbox extends ChangeNotifier {
   Future<DeliveryOutcome> submit(PendingDelivery entry) {
     final running = _sending[entry.orderId];
     if (running != null) return running;
-    return _track(entry.orderId, () async {
+    var watching = true;
+    final sent = _track(entry.orderId, () async {
       final proof = entry.proofPath == null ? null : await _keepProof(entry.orderId, entry.proofPath!);
       await _put(entry.copyWith(proofPath: proof, clearRejection: true));
       final outcome = await _send(entry.orderId);
-      // الرفض والسائق أمام الشاشة يُقال له الآن، ويبقى الطلب في قائمته
-      if (outcome.result == DeliveryResult.rejected) await remove(entry.orderId);
+      // الرفض والسائق أمام الشاشة يُقال له الآن، ويبقى الطلب في قائمته. ومن
+      // غادرها يجده في بطاقةٍ على الرئيسية
+      if (outcome.result == DeliveryResult.rejected && watching) await remove(entry.orderId);
       return outcome;
+    });
+    // الإرسال يكمل في الخلفية: لا يقف السائق عند الباب ينتظر شبكةً متوقّفة
+    return sent.timeout(patience, onTimeout: () {
+      watching = false;
+      return const DeliveryOutcome(DeliveryResult.queued);
     });
   }
 
@@ -166,10 +186,32 @@ class DeliveryOutbox extends ChangeNotifier {
 
   Future<void> _flush() async {
     for (final id in _entries.keys.toList()) {
-      if (_sending.containsKey(id) || _entries[id]?.rejection != null) continue;
+      final entry = _entries[id];
+      if (entry == null || entry.completed || entry.rejection != null || _sending.containsKey(id)) continue;
       final outcome = await _track(id, () => _send(id));
       // الشبكة ما زالت مقطوعة: لا فائدة من تجربة البقية
       if (outcome.result == DeliveryResult.queued) return;
+    }
+    // لا تُنتظر: صورةٌ تُرفع في دقيقتين لا تؤخّر تسليماً آخر ولا قائمة الطلبات
+    unawaited(uploadProofs());
+  }
+
+  Future<void> uploadProofs() => _uploading ??= _uploadProofs().whenComplete(() => _uploading = null);
+
+  Future<void> _uploadProofs() async {
+    final userId = _userId;
+    for (final id in _entries.keys.toList()) {
+      final entry = _entries[id];
+      if (entry == null || !entry.completed || entry.rejection != null) continue;
+      try {
+        await _uploadProof(entry);
+        if (_userId != userId) return;
+        await remove(id);
+      } on ApiFailure catch (e) {
+        if (_userId != userId) return;
+        if (_shouldWait(e)) return;
+        await _put(_entries[id]?.copyWith(rejection: e.message) ?? entry);
+      }
     }
   }
 
@@ -179,6 +221,10 @@ class DeliveryOutbox extends ChangeNotifier {
     final running = _sending[orderId];
     if (running != null) return running;
     await _put(entry.copyWith(clearRejection: true));
+    if (entry.completed) {
+      await uploadProofs();
+      return const DeliveryOutcome(DeliveryResult.delivered);
+    }
     return _track(orderId, () => _send(orderId));
   }
 
@@ -210,18 +256,6 @@ class DeliveryOutbox extends ChangeNotifier {
     try {
       var entry = _entries[id]!;
 
-      if (entry.proofPath != null && !entry.proofDone) {
-        var failed = false;
-        try {
-          await _uploadProof(entry);
-        } on ApiFailure catch (e) {
-          if (_shouldWait(e, waitOnServerError: false)) rethrow;
-          failed = true; // صورةٌ رفضها الخادم لا توقف تسليماً وقع
-        }
-        entry = entry.copyWith(proofDone: true, proofFailed: failed);
-        await _put(entry);
-      }
-
       if (entry.paymentMethod != null && !entry.collected) {
         try {
           await api.post('/delivery/orders/$id/confirm-payment', data: {
@@ -238,8 +272,16 @@ class DeliveryOutbox extends ChangeNotifier {
       }
 
       await api.post('/delivery/orders/$id/complete');
-      if (_userId == userId) await remove(id);
-      return DeliveryOutcome(DeliveryResult.delivered, proofFailed: entry.proofFailed);
+      if (_userId == userId) {
+        if (entry.proofPath == null) {
+          await remove(id);
+        } else {
+          await _put(entry.copyWith(completed: true));
+          unawaited(uploadProofs());
+        }
+        onDelivered?.call(id);
+      }
+      return const DeliveryOutcome(DeliveryResult.delivered);
     } on ApiFailure catch (e) {
       if (_shouldWait(e)) return DeliveryOutcome(DeliveryResult.queued, message: e.message);
       final entry = _entries[id];
@@ -248,9 +290,8 @@ class DeliveryOutbox extends ChangeNotifier {
     }
   }
 
-  bool _shouldWait(ApiFailure e, {bool waitOnServerError = true}) => switch (e.kind) {
-        FailureKind.network || FailureKind.unauthorized || FailureKind.rateLimited => true,
-        FailureKind.server => waitOnServerError,
+  bool _shouldWait(ApiFailure e) => switch (e.kind) {
+        FailureKind.network || FailureKind.unauthorized || FailureKind.rateLimited || FailureKind.server => true,
         _ => false,
       };
 
@@ -259,22 +300,28 @@ class DeliveryOutbox extends ChangeNotifier {
   /// كان التطبيق يرسلها ملفاً إلى `/proof` مباشرةً، والمسار لا يقرأ إلا
   /// رابطاً: فيردّ الخادم نجاحاً والصورة ضائعة.
   Future<void> _uploadProof(PendingDelivery entry) async {
-    final Uint8List bytes;
-    try {
-      bytes = await XFile(entry.proofPath!).readAsBytes();
-    } catch (_) {
-      throw const ApiFailure(FailureKind.rejected, 'صورة الإثبات لم تعد على الجهاز');
+    var url = entry.proofUrl;
+    if (url == null) {
+      final Uint8List bytes;
+      try {
+        bytes = await XFile(entry.proofPath!).readAsBytes();
+      } catch (_) {
+        throw const ApiFailure(FailureKind.rejected, 'صورة الإثبات لم تعد على الجهاز');
+      }
+      final uploaded = await api.post(
+        '/upload',
+        sendTimeout: AppConfig.uploadTimeout,
+        data: FormData.fromMap({
+          'type': 'misc',
+          'image': MultipartFile.fromBytes(bytes,
+              filename: 'proof.jpg', contentType: DioMediaType('image', 'jpeg')),
+        }),
+      );
+      final link = (uploaded['data'] as Map?)?['imageUrl'];
+      if (link is! String) throw const ApiFailure(FailureKind.rejected, 'لم يُعِد الخادم رابط الصورة');
+      url = link;
+      if (_entries.containsKey(entry.orderId)) await _put(_entries[entry.orderId]!.copyWith(proofUrl: url));
     }
-    final uploaded = await api.post(
-      '/upload',
-      data: FormData.fromMap({
-        'type': 'misc',
-        'image': MultipartFile.fromBytes(bytes,
-            filename: 'proof.jpg', contentType: DioMediaType('image', 'jpeg')),
-      }),
-    );
-    final url = (uploaded['data'] as Map?)?['imageUrl'];
-    if (url is! String) throw const ApiFailure(FailureKind.rejected, 'لم يُعِد الخادم رابط الصورة');
     await api.post('/delivery/orders/${entry.orderId}/proof', data: {'proofType': 'photo', 'imageUrl': url});
   }
 

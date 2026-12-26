@@ -73,10 +73,12 @@ class TestApp {
 
   /// التطبيق كاملاً: خدماته وشاشاته الحقيقية، وتحته خادم الذاكرة
   static Future<TestApp> start(WidgetTester tester, FakeServer server,
-      {Size size = const Size(390, 844), double textScale = 1}) async {
+      {Size size = const Size(390, 844), double textScale = 1, bool keepStorage = false}) async {
     await initializeDateFormatting('ar');
-    SharedPreferences.setMockInitialValues({});
-    FlutterSecureStorage.setMockInitialValues({});
+    if (!keepStorage) {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+    }
     ShamMap.disabled = true;
     final geo = FakeGeolocator();
     GeolocatorPlatform.instance = geo;

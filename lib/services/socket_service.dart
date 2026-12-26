@@ -24,8 +24,9 @@ class SocketService extends ChangeNotifier {
     final socket = io.io(
       AppConfig.socketUrl,
       io.OptionBuilder()
-          // `polling` احتياطاً: بعض شبكات الهاتف في سوريا تقطع WebSocket
-          .setTransports(['websocket', 'polling'])
+          // المكتبة على الهاتف لا تعرف غيره. وحين تقطعه الشبكة يحلّ محلّه
+          // إشعار Firebase والمراجعة الدورية — راجع DriverSession
+          .setTransports(['websocket'])
           .setAuth({'token': token})
           .enableForceNew()
           .enableReconnection()

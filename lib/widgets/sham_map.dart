@@ -94,7 +94,10 @@ class ShamMapState extends State<ShamMap> with SingleTickerProviderStateMixin {
     _glide = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..addListener(_onGlide);
     if (ShamMap.disabled) return;
     widget.driver?.addListener(_onDriver);
-    (_styleFuture ??= _resolveStyle()).then((style) {
+    // على شبكةٍ متوقّفة يُعرض النمط المضمَّن وما حُفظ من الخريطة، لا فراغ
+    (_styleFuture ??= _resolveStyle()
+            .timeout(const Duration(seconds: 6), onTimeout: () => rootBundle.loadString('assets/map/style.json')))
+        .then((style) {
       if (mounted) setState(() => _style = style);
     });
   }

@@ -84,6 +84,20 @@ void main() {
       expect(DeliveryOrder.fromJson(row..['isPaid'] = true).needsCollection, isFalse);
     });
 
+    test('الحساب يجمع دائماً إلى الإجمالي', () {
+      final row = sampleRow()
+        ..['total'] = 52000
+        ..['subtotal'] = 50000
+        ..['discountAmount'] = 3000
+        ..['deliveryFee'] = 5000;
+      final order = DeliveryOrder.fromJson(row);
+      expect((order.productsTotal, order.deliveryFee, order.otherCharges, order.amountDue), (50000, 5000, 0, 52000));
+      // طلبٌ قديم بلا ثمن المنتجات
+      final old = DeliveryOrder.fromJson(row..['subtotal'] = null);
+      expect((old.productsTotal, old.otherCharges), (50000, 0));
+      expect(DeliveryOrder.fromJson(row..['subtotal'] = 49000).otherCharges, 1000);
+    });
+
     test('سائقٌ بلا تقييم لا يُعرض له صفر', () {
       expect(DriverStats.fromJson(const {'rating': 0}).rating, isNull);
     });

@@ -26,7 +26,15 @@ class ApiFailure implements Exception {
 
     final response = error.response;
     if (response == null) {
-      return const ApiFailure(FailureKind.network, 'لا يوجد اتصال بالإنترنت');
+      return ApiFailure(
+          FailureKind.network,
+          switch (error.type) {
+            DioExceptionType.connectionTimeout ||
+            DioExceptionType.sendTimeout ||
+            DioExceptionType.receiveTimeout =>
+              'الشبكة ضعيفة ولم يصل الردّ',
+            _ => 'لا يوجد اتصال بالإنترنت',
+          });
     }
 
     final body = response.data;
@@ -83,7 +91,15 @@ class ApiClient {
             // القراءة وحدها تُعاد تلقائياً. الكتابة تُعاد من مكانها، حيث
             // يُعرف هل تكرارها آمن.
             final attempt = (request.extra['attempt'] as int?) ?? 0;
-            final transient = error.response == null || (error.response!.statusCode ?? 0) >= 502;
+            // من انتظر المهلة كاملةً لا ينتظرها مرّتين أخريين: كانت القائمة
+            // تعلق دقيقةً ونصفاً على شبكةٍ متوقّفة
+            final timedOut = const {
+              DioExceptionType.connectionTimeout,
+              DioExceptionType.sendTimeout,
+              DioExceptionType.receiveTimeout,
+            }.contains(error.type);
+            final transient =
+                !timedOut && (error.response == null || (error.response!.statusCode ?? 0) >= 502);
             if (request.method == 'GET' && transient && attempt < 2 && error.type != DioExceptionType.cancel) {
               await Future<void>.delayed(retryDelay * (attempt + 1));
               request.extra['attempt'] = attempt + 1;
@@ -100,11 +116,14 @@ class ApiClient {
 
   bool get isAuthenticated => token != null;
 
-  Future<Map<String, dynamic>> get(String path, {Map<String, dynamic>? query}) =>
-      _send(() => dio.get<dynamic>(path, queryParameters: query));
+  Future<Map<String, dynamic>> get(String path,
+          {Map<String, dynamic>? query, Duration? timeout, CancelToken? cancel}) =>
+      _send(() => dio.get<dynamic>(path,
+          queryParameters: query, options: Options(receiveTimeout: timeout), cancelToken: cancel));
 
-  Future<Map<String, dynamic>> post(String path, {Object? data}) =>
-      _send(() => dio.post<dynamic>(path, data: data));
+  Future<Map<String, dynamic>> post(String path, {Object? data, Duration? timeout, Duration? sendTimeout}) =>
+      _send(() => dio.post<dynamic>(path,
+          data: data, options: Options(receiveTimeout: timeout, sendTimeout: sendTimeout)));
 
   Future<Map<String, dynamic>> patch(String path, {Object? data}) =>
       _send(() => dio.patch<dynamic>(path, data: data));

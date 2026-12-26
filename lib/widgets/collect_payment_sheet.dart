@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/order_model.dart';
 import '../utils/constants.dart';
 import '../utils/formatters.dart';
+import 'order_money.dart';
 import 'ui.dart';
 
 /// تحصيل المبلغ قبل إتمام التسليم.
@@ -36,15 +37,17 @@ class _CollectPaymentSheetState extends State<CollectPaymentSheet> {
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('اقبض من ${order.customerName ?? 'الزبون'}', style: text.titleLarge),
+        Text('خذ من ${order.customerName ?? 'العميل'}', style: text.titleLarge),
         const SizedBox(height: 6),
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: AlignmentDirectional.centerStart,
           child: Text(due, style: text.displaySmall?.copyWith(fontSize: 42)),
         ),
-        if (order.depositPaid > 0)
-          Text('بعد خصم عربونٍ دفعه مسبقاً: ${Money.format(order.depositPaid)}', style: text.bodySmall),
+        const SizedBox(height: 6),
+        MoneyBill(order: order),
+        const SizedBox(height: 4),
+        Text('أجرتك من هذا الطلب ${Money.format(order.deliveryFee)}', style: text.bodySmall),
         if (order.hidePrices)
           const Padding(
             padding: EdgeInsets.only(top: 10),

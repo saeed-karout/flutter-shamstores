@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
 import '../core/session_store.dart';
+import '../utils/constants.dart';
 
 class AuthUser {
   final String id;
@@ -128,6 +129,7 @@ class AuthService extends ChangeNotifier {
       String? url;
       if (photo != null) {
         final uploaded = await api.post('/upload',
+            sendTimeout: AppConfig.uploadTimeout,
             data: FormData.fromMap({
               'type': 'drivers',
               'subType': 'avatar',

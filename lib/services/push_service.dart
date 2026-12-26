@@ -99,7 +99,10 @@ class PushService {
 
       // الرسالة الواردة والتطبيق مفتوح لا يعرضها النظام تلقائياً — نعرضها
       // بأنفسنا، وإلا بدا التطبيق صامتاً وهو يستقبل
-      FirebaseMessaging.onMessage.listen(_showForeground);
+      FirebaseMessaging.onMessage.listen((message) {
+        _received.add(null);
+        _showForeground(message);
+      });
 
       FirebaseMessaging.onBackgroundMessage(_backgroundHandler);
 
@@ -122,6 +125,11 @@ class PushService {
       debugPrint('PushService init failed: $e');
     }
   }
+
+  static final _received = StreamController<void>.broadcast();
+
+  /// وصل إشعارٌ والتطبيق مفتوح: قد يكون السوكِت مقطوعاً وفي الخبر طلب
+  static Stream<void> get received => _received.stream;
 
   static Future<void> _showForeground(RemoteMessage message) async {
     final notification = message.notification;
@@ -155,11 +163,14 @@ class PushService {
 
   /// يُسجَّل عند كل دخول: الرمز يتغيّر مع إعادة التثبيت والتدوير الدوري،
   /// ورمزٌ ميّت عند الخادم يعني إشعاراً يصمت بلا أن يلاحظ أحد.
-  static Future<void> registerToken(ApiClient api) async {
-    if (!_initialized) return;
+  ///
+  /// `false` إن لم يصل الرمز، ليُعاد حين تعود الشبكة.
+  static Future<bool> registerToken(ApiClient api) async {
+    if (!_initialized) return true;
     try {
-      final token = await FirebaseMessaging.instance.getToken();
-      if (token != null) await api.post('/delivery/driver/fcm-token', data: {'fcmToken': token});
+      final token = await FirebaseMessaging.instance.getToken().timeout(const Duration(seconds: 20));
+      if (token == null) return false;
+      await api.post('/delivery/driver/fcm-token', data: {'fcmToken': token});
       // مستمعٌ واحد: كان كل دخولٍ يضيف آخر، فيُسجَّل الرمز مرّاتٍ وبجلسةٍ قديمة
       await _tokenRefresh?.cancel();
       _tokenRefresh = FirebaseMessaging.instance.onTokenRefresh.listen((fresh) async {
@@ -169,8 +180,10 @@ class PushService {
           debugPrint('FCM refresh failed: $e');
         }
       });
+      return true;
     } catch (e) {
       debugPrint('registerToken failed: ${e.runtimeType}');
+      return false;
     }
   }
 

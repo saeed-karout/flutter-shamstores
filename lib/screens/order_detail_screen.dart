@@ -9,6 +9,7 @@ import '../utils/constants.dart';
 import '../utils/formatters.dart';
 import '../widgets/call_sheet.dart';
 import '../widgets/order_cards.dart';
+import '../widgets/order_money.dart';
 import '../widgets/ui.dart';
 import 'home_screen.dart';
 import 'trip_screen.dart';
@@ -46,15 +47,12 @@ class OrderDetailScreen extends StatelessWidget {
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
         Panel(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(Money.format(order.deliveryFee), style: text.headlineSmall),
-                  Text('رسوم التوصيل', style: text.bodySmall),
-                ]),
-              ),
+            MoneyPair(order: order),
+            const SizedBox(height: 12),
+            Wrap(spacing: 6, runSpacing: 6, children: [
               Tag(OrderStatusHelper.getLabel(order.status),
                   icon: OrderStatusHelper.getIcon(order.status), color: OrderStatusHelper.getColor(order.status)),
+              Tag(PaymentHelper.label(order.paymentMethod), icon: PaymentHelper.icon(order.paymentMethod)),
             ]),
             const SizedBox(height: 16),
             RouteLines(
@@ -115,22 +113,7 @@ class OrderDetailScreen extends StatelessWidget {
                 ]),
               ),
             const Divider(height: 24),
-            if (order.subtotal > 0) _line(context, 'الأصناف', order.subtotal),
-            if (order.discountAmount > 0) _line(context, 'الخصم', -order.discountAmount),
-            if (order.deliveryFee > 0) _line(context, 'التوصيل', order.deliveryFee),
-            if (order.depositPaid > 0) _line(context, 'عربون مدفوع', -order.depositPaid),
-            const SizedBox(height: 4),
-            Row(children: [
-              Expanded(child: Text(order.needsCollection ? 'تقبض من الزبون' : 'الإجمالي', style: text.titleMedium)),
-              Text(Money.format(order.needsCollection ? order.amountDue : order.total), style: text.titleLarge),
-            ]),
-            const SizedBox(height: 6),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: Tag(order.isPaid ? 'مدفوع' : PaymentHelper.label(order.paymentMethod),
-                  icon: PaymentHelper.icon(order.paymentMethod),
-                  color: order.isPaid ? AppColors.success : AppColors.ink),
-            ),
+            MoneyBill(order: order),
           ]),
         ),
       ]),
@@ -154,14 +137,6 @@ class OrderDetailScreen extends StatelessWidget {
                       if (error != null && context.mounted) showNotice(context, error, error: true);
                     }),
         ),
-      );
-
-  Widget _line(BuildContext context, String label, double amount) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Row(children: [
-          Expanded(child: Text(label, style: Theme.of(context).textTheme.bodySmall)),
-          Text(Money.format(amount), style: Theme.of(context).textTheme.bodySmall),
-        ]),
       );
 
   Widget? _action(BuildContext context, OrderService orders, DeliveryOrder order) {

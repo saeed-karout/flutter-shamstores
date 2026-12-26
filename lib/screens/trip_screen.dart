@@ -20,6 +20,7 @@ import '../utils/launch.dart';
 import '../widgets/call_sheet.dart';
 import '../widgets/collect_payment_sheet.dart';
 import '../widgets/order_cards.dart';
+import '../widgets/order_money.dart';
 import '../widgets/sham_map.dart';
 import '../widgets/sos_sheet.dart';
 import '../widgets/ui.dart';
@@ -55,6 +56,7 @@ class _TripScreenState extends State<TripScreen> {
   DrivingRoute? _route;
   LatLng? _routeTarget;
   bool _routing = false;
+  bool _routeFailed = false;
   DateTime? _routedAt;
   RouteProgress? _progress;
   int _offRoute = 0;
@@ -131,9 +133,10 @@ class _TripScreenState extends State<TripScreen> {
     if (!mounted) return;
     // تغيّرت الوجهة أثناء الحساب: مسار المحل لا يُرسم لمن صار في طريقه للزبون
     if (_last?.target != target) return unawaited(_ensureRoute());
-    if (route == null) return;
+    if (route == null) return setState(() => _routeFailed = _route == null);
     _offRoute = 0;
     setState(() {
+      _routeFailed = false;
       _route = route;
       _progress = route.progress(_driver.value ?? me);
     });
@@ -187,7 +190,7 @@ class _TripScreenState extends State<TripScreen> {
   Future<void> _takeProof() async {
     try {
       final shot = await ImagePicker()
-          .pickImage(source: ImageSource.camera, maxWidth: 1600, maxHeight: 1600, imageQuality: 72);
+          .pickImage(source: ImageSource.camera, maxWidth: 1280, maxHeight: 1280, imageQuality: 60);
       if (shot != null && mounted) setState(() => _proofPath = shot.path);
     } on PlatformException {
       if (mounted) showNotice(context, 'اسمح بالكاميرا من إعدادات التطبيق لتلتقط الصورة', error: true);
@@ -240,7 +243,7 @@ class _TripScreenState extends State<TripScreen> {
               top: top + 10,
               left: 12,
               right: 12,
-              child: PointerInterceptor(child: _TurnBanner(progress: progress, target: target, hasRoute: _route != null)),
+              child: PointerInterceptor(child: _TurnBanner(progress: progress, target: target, failed: _routeFailed)),
             ),
             Positioned(
               bottom: 14,
@@ -338,24 +341,22 @@ class _TripScreenState extends State<TripScreen> {
       if (toCustomer) ...[
         if (order.notes != null) _note(Icons.sticky_note_2_outlined, order.notes!),
         if (order.inspectionAllowed) _note(Icons.search_rounded, 'للزبون أن يعاين البضاعة قبل الدفع'),
-        Row(children: [
-          Expanded(
-            child: Text(order.paymentNote,
-                style: text.titleLarge
-                    ?.copyWith(color: order.needsCollection ? AppColors.warning : AppColors.success)),
-          ),
-          TextButton.icon(
+        MoneyPair(order: order),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
             onPressed: _takeProof,
             icon: Icon(_proofPath == null ? Icons.photo_camera_outlined : Icons.check_circle_rounded,
                 color: _proofPath == null ? null : AppColors.success),
             label: Text(_proofPath == null ? 'صورة إثبات' : 'أعد الصورة'),
           ),
-        ]),
-        const SizedBox(height: 8),
+        ),
+        const SizedBox(height: 4),
         SlideToConfirm(key: const ValueKey('deliver'), label: 'اسحب: سلّمت الطلب', onConfirm: () => _deliver(order)),
       ] else ...[
         _note(Icons.shopping_bag_outlined, order.itemsSummary),
-        const SizedBox(height: 4),
+        MoneyPair(order: order),
+        const SizedBox(height: 12),
         SlideToConfirm(key: const ValueKey('pickup'), label: 'اسحب: استلمت الطلب', onConfirm: () => _pickUp(order)),
       ],
     ]);
@@ -444,9 +445,9 @@ class _Stages extends StatelessWidget {
 class _TurnBanner extends StatelessWidget {
   final RouteProgress? progress;
   final LatLng? target;
-  final bool hasRoute;
+  final bool failed;
 
-  const _TurnBanner({required this.progress, required this.target, required this.hasRoute});
+  const _TurnBanner({required this.progress, required this.target, required this.failed});
 
   @override
   Widget build(BuildContext context) {
@@ -458,8 +459,16 @@ class _TurnBanner extends StatelessWidget {
       (_?, null) => (Icons.flag_rounded, 'وصلت إلى وجهتك', null),
       _ => (
           Icons.route_rounded,
-          target == null ? 'لا موقع مسجّل للوجهة' : 'نحسب لك الطريق…',
-          target == null ? 'اتصل واسأل عن المكان' : null
+          target == null
+              ? 'لا موقع مسجّل للوجهة'
+              : failed
+                  ? 'لم يصل الطريق، الشبكة ضعيفة'
+                  : 'نحسب لك الطريق…',
+          target == null
+              ? 'اتصل واسأل عن المكان'
+              : failed
+                  ? 'اتبع النقطة على الخريطة. نعيد المحاولة وحدنا'
+                  : null
         ),
     };
     return Material(
@@ -549,15 +558,17 @@ class _Finished extends StatelessWidget {
             Text(
               queued
                   ? 'الشبكة ضعيفة. يُرسل وحده عند عودتها، ولا تحتاج أن تعيد شيئاً.'
-                  : 'أُضيفت ${Money.format(order.deliveryFee)} إلى أرباحك.',
+                  : 'أجرتك ${Money.format(order.deliveryFee)}، أُضيفت إلى أرباحك.',
               textAlign: TextAlign.center,
               style: white,
             ),
-            if (outcome.proofFailed)
-              const Padding(
-                padding: EdgeInsets.only(top: 10),
-                child: Text('لم تُحفظ صورة الإثبات، لكن التسليم مسجّل.', textAlign: TextAlign.center, style: white),
-              ),
+            if (order.needsCollection || order.paymentCollected)
+              Text(
+                  order.paymentMethod == 'sham_cash'
+                      ? 'حوّل العميل ${Money.format(order.amountDue)} شام كاش.'
+                      : 'أخذت من العميل ${Money.format(order.amountDue)}.',
+                  textAlign: TextAlign.center,
+                  style: white),
             const Spacer(),
             if (next != null) ...[
               BusyButton(
