@@ -41,7 +41,7 @@ void main() {
 
       expect(order.estimatedDeliveryTime, 60);
       expect(order.status, 'ready');
-      expect(order.awaitingPickup, isTrue);
+      expect(order.isReady, isTrue);
       expect(order.total, 550.0);
     });
 
@@ -65,6 +65,27 @@ void main() {
 
       expect(order.deliveryLat, isNull);
       expect(order.hasDropPoint, isFalse);
+    });
+
+    test('القبول ليس استلاماً: الوجهة هي المحل حتى يُسجَّل الاستلام', () {
+      final row = sampleRow()..['status'] = 'delivering';
+      expect(DeliveryOrder.fromJson(row).stage, TripStage.toPickup);
+      expect(DeliveryOrder.fromJson(row..['driverReachedAt'] = '2026-09-06T19:00:00Z').stage, TripStage.toCustomer);
+    });
+
+    test('شام كاش يُحصَّل كالنقد، والعربون يُخصم', () {
+      final row = sampleRow()
+        ..['paymentMethod'] = 'sham_cash'
+        ..['depositAmount'] = 150
+        ..['depositPaidAt'] = '2026-09-06T18:00:00Z';
+      final order = DeliveryOrder.fromJson(row);
+      expect(order.needsCollection, isTrue);
+      expect(order.amountDue, 400);
+      expect(DeliveryOrder.fromJson(row..['isPaid'] = true).needsCollection, isFalse);
+    });
+
+    test('سائقٌ بلا تقييم لا يُعرض له صفر', () {
+      expect(DriverStats.fromJson(const {'rating': 0}).rating, isNull);
     });
   });
 }
