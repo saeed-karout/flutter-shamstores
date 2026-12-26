@@ -40,7 +40,7 @@ class MoneyPair extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: _box(context, 'أجرتك', Money.format(order.deliveryFee), AppColors.go.withValues(alpha: 0.28), AppColors.ink),
+          child: _box(context, 'أجرتك', Money.format(order.driverFee), AppColors.go.withValues(alpha: 0.28), AppColors.ink),
         ),
       ]),
     );

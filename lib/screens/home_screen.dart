@@ -127,7 +127,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ? here.first.customerName ?? 'الزبون'
                   : here.first.isDelivering
                       ? here.first.restaurantName ?? 'المحل'
-                      : Money.format(here.first.deliveryFee),
+                      : Money.format(here.first.driverFee),
         ),
     ];
   }

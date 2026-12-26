@@ -65,7 +65,12 @@ class DeliveryOrder {
   final double total;
   final double subtotal;
   final double discountAmount;
+
+  /// ما يدفعه العميل للتوصيل. صفرٌ حين يكون مجانياً له
   final double deliveryFee;
+
+  /// أجرة السائق: كاملةٌ ولو كان التوصيل مجانياً للعميل، والفرق على المحلّ
+  final double driverFee;
   final double depositPaid;
   final bool isPaid;
   final bool paymentCollected;
@@ -108,6 +113,7 @@ class DeliveryOrder {
     this.subtotal = 0,
     this.discountAmount = 0,
     this.deliveryFee = 0,
+    this.driverFee = 0,
     this.depositPaid = 0,
     this.isPaid = false,
     this.paymentCollected = false,
@@ -150,6 +156,8 @@ class DeliveryOrder {
       subtotal: _double(json['subtotal']),
       discountAmount: _double(json['discountAmount']),
       deliveryFee: _double(json['deliveryFee']),
+      // خادمٌ أقدم لا يرسلها: كانت الأجرة هي رسوم التوصيل
+      driverFee: _double(json['driverFee'] ?? json['deliveryFee']),
       depositPaid: json['depositPaidAt'] == null ? 0 : _double(json['depositAmount']),
       isPaid: _bool(json['isPaid']),
       paymentCollected: json['paymentCollectedAt'] != null,
@@ -193,6 +201,7 @@ class DeliveryOrder {
         subtotal: subtotal,
         discountAmount: discountAmount,
         deliveryFee: deliveryFee,
+        driverFee: driverFee,
         depositPaid: depositPaid,
         isPaid: isPaid,
         paymentCollected: paymentCollected,
@@ -321,7 +330,7 @@ class DriverStats {
       recent: [
         for (final row in json['recentDeliveries'] is List ? json['recentDeliveries'] as List : const [])
           if (row is Map)
-            RecentDelivery('${row['orderNumber'] ?? ''}', _double(row['deliveryFee']), '${row['createdAt'] ?? ''}'),
+            RecentDelivery('${row['orderNumber'] ?? ''}', _double(row['driverFee'] ?? row['deliveryFee']), '${row['createdAt'] ?? ''}'),
       ],
     );
   }

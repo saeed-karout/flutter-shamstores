@@ -101,7 +101,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         ]),
                       ),
                       const SizedBox(width: 10),
-                      Text(order.isCancelled ? 'ملغى' : Money.format(order.deliveryFee),
+                      Text(order.isCancelled ? 'ملغى' : Money.format(order.driverFee),
                           style: text.titleMedium
                               ?.copyWith(color: order.isCancelled ? AppColors.error : AppColors.ink)),
                     ]),

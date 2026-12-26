@@ -98,6 +98,27 @@ void main() {
       expect(DeliveryOrder.fromJson(row..['subtotal'] = 49000).otherCharges, 1000);
     });
 
+    test('التوصيل المجاني للعميل لا يُسقط أجرة السائق', () {
+      final row = sampleRow()
+        ..['total'] = 120000
+        ..['subtotal'] = 120000
+        ..['deliveryFee'] = 0
+        ..['driverFee'] = 7000;
+      final order = DeliveryOrder.fromJson(row);
+      expect((order.driverFee, order.deliveryFee, order.amountDue, order.otherCharges), (7000, 0, 120000, 0));
+      expect(order.copyWith(status: 'delivering').driverFee, 7000);
+      // خادمٌ لم يُحدَّث بعد: الأجرة هي رسوم التوصيل كما كانت
+      expect(DeliveryOrder.fromJson(sampleRow()..['deliveryFee'] = 5000).driverFee, 5000);
+
+      final stats = DriverStats.fromJson(const {
+        'recentDeliveries': [
+          {'orderNumber': 'A', 'deliveryFee': 0, 'driverFee': 7000},
+          {'orderNumber': 'B', 'deliveryFee': 5000},
+        ],
+      });
+      expect(stats.recent.map((r) => r.fee), [7000, 5000]);
+    });
+
     test('سائقٌ بلا تقييم لا يُعرض له صفر', () {
       expect(DriverStats.fromJson(const {'rating': 0}).rating, isNull);
     });

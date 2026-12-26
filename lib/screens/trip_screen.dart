@@ -558,7 +558,7 @@ class _Finished extends StatelessWidget {
             Text(
               queued
                   ? 'الشبكة ضعيفة. يُرسل وحده عند عودتها، ولا تحتاج أن تعيد شيئاً.'
-                  : 'أجرتك ${Money.format(order.deliveryFee)}، أُضيفت إلى أرباحك.',
+                  : 'أجرتك ${Money.format(order.driverFee)}، أُضيفت إلى أرباحك.',
               textAlign: TextAlign.center,
               style: white,
             ),

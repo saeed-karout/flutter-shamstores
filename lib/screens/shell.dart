@@ -75,7 +75,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       unawaited(PushService.showOffer(
           orderId: order.id,
           title: 'طلب جديد من $from',
-          body: order.deliveryFee > 0 ? 'أجرتك ${Money.format(order.deliveryFee)}' : 'افتحه لتقبله',
+          body: order.driverFee > 0 ? 'أجرتك ${Money.format(order.driverFee)}' : 'افتحه لتقبله',
           remaining: offer.remaining));
     }
     // البطاقة أمامه في شاشة الطلبات، ولا تُغطّى بشريطٍ يقول الشيء نفسه
@@ -84,7 +84,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         duration: offer?.remaining ?? const Duration(seconds: 8),
-        content: Text('طلب جديد من ${order.restaurantName ?? 'المحل'}: ${Money.format(order.deliveryFee)}'),
+        content: Text('طلب جديد من ${order.restaurantName ?? 'المحل'}: ${Money.format(order.driverFee)}'),
         action: SnackBarAction(
           label: 'اعرضه',
           textColor: AppColors.go,

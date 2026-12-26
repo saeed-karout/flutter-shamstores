@@ -47,7 +47,7 @@ class _CollectPaymentSheetState extends State<CollectPaymentSheet> {
         const SizedBox(height: 6),
         MoneyBill(order: order),
         const SizedBox(height: 4),
-        Text('أجرتك من هذا الطلب ${Money.format(order.deliveryFee)}', style: text.bodySmall),
+        Text('أجرتك من هذا الطلب ${Money.format(order.driverFee)}', style: text.bodySmall),
         if (order.hidePrices)
           const Padding(
             padding: EdgeInsets.only(top: 10),
