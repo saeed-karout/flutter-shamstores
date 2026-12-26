@@ -58,6 +58,10 @@ flutter run --dart-define=API_BASE_URL=http://10.0.2.2:5000/api --dart-define=SO
 flutter build apk --release
 ```
 
+التوقيع يُقرأ من `android/key.properties` (`storeFile` و`storePassword` و`keyAlias`
+و`keyPassword`)، وهو والمفتاح خارج git. بلا هذا الملف تُوقَّع النسخة بمفتاح تجريبي
+ولا تصلح للتوزيع. وكل نسخةٍ تُوزَّع تحتاج رقم بناءٍ أعلى في `pubspec.yaml`.
+
 ## الخريطة والمسارات
 
 خريطة متجهية بـ**MapLibre**، وبياناتها من OpenStreetMap عبر OpenFreeMap: بلا مفتاح

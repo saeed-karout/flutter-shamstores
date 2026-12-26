@@ -1,9 +1,18 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
     id("com.google.gms.google-services")
+}
+
+// مفتاح التوقيع الدائم خارج المستودع، ومساره وكلمته في `android/key.properties`
+// (متجاهَل في git). ضياعه يعني ألّا يقبل أي هاتف تحديثاً فوق النسخة المثبّتة.
+val signingFile = rootProject.file("key.properties")
+val signing = Properties().apply {
+    if (signingFile.exists()) signingFile.inputStream().use { load(it) }
 }
 
 android {
@@ -36,11 +45,24 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (signingFile.exists()) {
+            create("release") {
+                storeFile = file(signing.getProperty("storeFile"))
+                storePassword = signing.getProperty("storePassword")
+                keyAlias = signing.getProperty("keyAlias")
+                keyPassword = signing.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // جهازٌ بلا المفتاح يبني للتجربة وحدها — ونسخته لا تُوزَّع
+            if (!signingFile.exists()) {
+                logger.warn("⚠️ android/key.properties غير موجود: النسخة موقّعة بمفتاح تجريبي ولا تصلح للتوزيع")
+            }
+            signingConfig = signingConfigs.getByName(if (signingFile.exists()) "release" else "debug")
         }
     }
 }
