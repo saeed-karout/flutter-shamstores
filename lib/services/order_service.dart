@@ -1,441 +1,399 @@
 import 'dart:async';
-import 'dart:io';
+
 import 'package:flutter/foundation.dart';
-import 'package:dio/dio.dart';
+
+import '../core/api_client.dart';
+import '../core/paged_list.dart';
 import '../models/order_model.dart';
-import '../utils/constants.dart';
+import 'delivery_outbox.dart';
+
+class ActionResult {
+  final bool ok;
+  final String? message;
+
+  const ActionResult.success([this.message]) : ok = true;
+  const ActionResult.failure(String this.message) : ok = false;
+}
+
+enum HistoryFilter { all, delivered, cancelled }
+
+enum EarningsPeriod { today, week, month }
 
 class OrderService extends ChangeNotifier {
-  List<DeliveryOrder> _orders = [];
-  List<DeliveryOrder> _history = [];
-  bool _historyLoading = false;
-  String? _historyError;
-  DriverStats _stats = DriverStats();
-  bool _isLoading = false;
+  final ApiClient api;
+  final DeliveryOutbox outbox;
+
+  OrderService(this.api, this.outbox) {
+    outbox.addListener(notifyListeners);
+  }
+
+  static const pageSize = 20;
+
+  List<DeliveryOrder> _orders = const [];
+  bool _loaded = false;
+  bool _loading = false;
   String? _error;
-  Timer? _pollTimer;
 
-  List<DeliveryOrder> get orders => _orders;
-  List<DeliveryOrder> get history => _history;
-  List<DeliveryOrder> get activeOrders =>
-      _orders.where((o) => o.isActive).toList();
-  /// الجاهزة المعيَّنة له
-  List<DeliveryOrder> get pendingOrders =>
-      _orders.where((o) => o.awaitingPickup && !o.isAvailable).toList();
-  /// البركة: جاهزة بلا سائق
-  List<DeliveryOrder> get availableOrders =>
-      _orders.where((o) => o.isAvailable).toList();
-  List<DeliveryOrder> get onTheWayOrders =>
-      _orders.where((o) => o.onTheWay).toList();
-  /// المكتملة تأتي من السجلّ لا من الطلبات العاملة.
-  ///
-  /// **العلّة:** التبويب كان يصفّي `_orders` بحثاً عن `delivered` — و`_orders`
-  /// يأتي من `/driver/orders` الذي يعيد العاملة وحدها
-  /// (`pending|preparing|ready|delivering`). أي أن التبويب كان فارغاً
-  /// ببنائه: يصفّي قائمةً لا يمكن أن تحوي مطلوبَه. والسجلّ الحقيقي كان
-  /// مدفوناً في شاشةٍ داخل القائمة الجانبية.
-  List<DeliveryOrder> get completedOrders => _history;
-  DriverStats get stats => _stats;
-  bool get isLoading => _isLoading;
+  /// يزيد مع كل خروج: ردٌّ متأخّر من جلسةٍ سابقة يُهمل
+  int _epoch = 0;
+
+  /// يزيد مع كل تغيير محلّي: قائمةٌ طُلبت قبله لا تمحوه
+  int _revision = 0;
+
+  Future<void>? _refreshing;
+  bool _refreshAgain = false;
+
+  ({String id, Future<ActionResult> future})? _accepting;
+  final Map<String, Future<ActionResult>> _pickingUp = {};
+  final Set<String> _pickedUpLocally = {};
+
+  final Set<String> _seen = {};
+  final _newOrders = StreamController<DeliveryOrder>.broadcast();
+
+  final Map<EarningsPeriod, DriverStats> _stats = {};
+  String? _statsError;
+
+  late final Map<HistoryFilter, PagedList<DeliveryOrder>> _history = {
+    for (final filter in HistoryFilter.values)
+      filter: PagedList(fetch: (page) => _fetchHistory(filter, page as int? ?? 1), idOf: (o) => o.id),
+  };
+
+  bool get loaded => _loaded;
+  bool get loading => _loading;
   String? get error => _error;
-  bool get historyLoading => _historyLoading;
-  String? get historyError => _historyError;
+  String? get acceptingId => _accepting?.id;
+  String? get statsError => _statsError;
 
-  late final Dio _dio;
+  /// طلبٌ لم يره السائق من قبل — للتنبيه
+  Stream<DeliveryOrder> get newOrders => _newOrders.stream;
 
-  /// عميل HTTP مهيّأ بالعنوان والرمز — تستعمله أوراقٌ صغيرة (الطوارئ مثلاً)
-  /// بدل أن تبني عميلاً ثانياً وتكرّر الإعداد
-  Dio get client => _dio;
-  String? _authHeader;
+  Iterable<DeliveryOrder> get _working => _orders.where((o) => !outbox.isPending(o.id));
 
-  OrderService() {
-    _dio = Dio(BaseOptions(
-      baseUrl: AppConfig.baseUrl,
-      connectTimeout: AppConfig.connectTimeout,
-      receiveTimeout: AppConfig.receiveTimeout,
-    ));
+  /// ما في يد السائق الآن. القائمة لا المفرد: التاجر قد يعيّن أكثر من واحد.
+  List<DeliveryOrder> get active => _working.where((o) => o.isDelivering).toList();
+
+  /// معيَّنة له وتنتظر المحل أو قبوله
+  List<DeliveryOrder> get assigned => _working.where((o) => !o.isAvailable && !o.isDelivering).toList();
+
+  /// البركة: جاهزة بلا سائق
+  List<DeliveryOrder> get available => _working.where((o) => o.isAvailable).toList();
+
+  PagedList<DeliveryOrder> history(HistoryFilter filter) => _history[filter]!;
+  DriverStats? stats(EarningsPeriod period) => _stats[period];
+
+  DeliveryOrder? find(String id) {
+    for (final order in _orders) {
+      if (order.id == id) return order;
+    }
+    for (final list in _history.values) {
+      final order = list.find(id);
+      if (order != null) return order;
+    }
+    return null;
   }
 
-  void setAuthHeader(String authHeader) {
-    _authHeader = authHeader;
-    _dio.options.headers['Authorization'] = authHeader;
-  }
+  // ─── القراءة ───
 
-  /// يحوّل صفوف الخادم إلى طلبات، **صفّاً صفّاً**.
+  /// نداءٌ واحد في كل لحظة، وواحدٌ بعده إن طُلب أثناءه.
   ///
-  /// الرمية داخل `map` تخرج منها فتُلغي القائمة كلها: حقلٌ واحد بنوعٍ غير
-  /// متوقّع في طلبٍ واحد كان يُخفي كل طلبات السائق. الصفّ الفاسد يُتخطّى
-  /// ويُسجَّل، والبقية تصل.
-  List<DeliveryOrder> _parseOrders(List<dynamic> rows) {
+  /// السوكِت قد يبثّ عشرات الأحداث في ثانية. كان كلٌّ منها يطلق ثلاثة
+  /// نداءات، وتصل ردودها بغير ترتيبها فتعود القائمة إلى حالةٍ أقدم.
+  Future<void> refresh() {
+    final running = _refreshing;
+    if (running != null) {
+      _refreshAgain = true;
+      return running;
+    }
+    late final Future<void> future;
+    future = _refreshLoop().whenComplete(() {
+      if (identical(_refreshing, future)) _refreshing = null;
+    });
+    return _refreshing = future;
+  }
+
+  Future<void> _refreshLoop() async {
+    final epoch = _epoch;
+    _loading = true;
+    notifyListeners();
+    do {
+      _refreshAgain = false;
+      final revision = _revision;
+      try {
+        final rows = await _loadOrders();
+        if (epoch != _epoch) return;
+        if (revision != _revision) {
+          _refreshAgain = true;
+          continue;
+        }
+        _apply(rows);
+        _error = null;
+      } catch (e) {
+        if (epoch != _epoch) return;
+        _error = ApiFailure.from(e, fallback: 'تعذّر تحميل الطلبات').message;
+      }
+    } while (_refreshAgain);
+    _loading = false;
+    notifyListeners();
+    unawaited(_retryPickups());
+  }
+
+  Future<List<DeliveryOrder>> _loadOrders() async => _parse((await api.get('/delivery/driver/orders'))['data']);
+
+  /// صفّاً صفّاً: حقلٌ فاسد في طلبٍ واحد لا يُخفي البقية
+  static List<DeliveryOrder> _parse(Object? rows) {
     final parsed = <DeliveryOrder>[];
-    for (final row in rows) {
+    for (final row in rows is List ? rows : const []) {
       if (row is! Map) continue;
       try {
         parsed.add(DeliveryOrder.fromJson(Map<String, dynamic>.from(row)));
       } catch (e) {
-        debugPrint('تعذّر تحليل طلب: ' + e.toString());
+        debugPrint('skipped an unreadable order: ${e.runtimeType}');
       }
     }
     return parsed;
   }
 
-  Future<void> fetchOrders() async {
-    if (_authHeader == null) return;
-    _error = null;
-    _isLoading = true;
+  void _apply(List<DeliveryOrder> rows) {
+    final unique = <String, DeliveryOrder>{};
+    for (final order in rows) {
+      if (order.pickedUp) _pickedUpLocally.remove(order.id);
+      unique[order.id] = _pickedUpLocally.contains(order.id) ? order.copyWith(pickedUp: true) : order;
+    }
+    _orders = List.unmodifiable(unique.values);
+
+    // بالمعرّف لا بالعدد: طلبٌ خرج وآخر دخل معاً لا يغيّران العدد، فكان
+    // التنبيه يصمت عن الجديد
+    final fresh = [for (final o in _orders) if (_seen.add(o.id) && !o.isDelivering) o];
+    if (_loaded) fresh.forEach(_newOrders.add);
+    _loaded = true;
+  }
+
+  Future<void> fetchStats([EarningsPeriod period = EarningsPeriod.week]) async {
+    final epoch = _epoch;
+    try {
+      final res = await api.get('/delivery/driver/earnings', query: {'period': period.name});
+      if (epoch != _epoch) return;
+      _stats[period] = DriverStats.fromJson(Map<String, dynamic>.from(res['data'] as Map));
+      _statsError = null;
+    } catch (e) {
+      if (epoch != _epoch) return;
+      _statsError = ApiFailure.from(e).message;
+    }
     notifyListeners();
-    try {
-      final res = await _dio.get('/delivery/driver/orders');
-      final data = res.data;
-      final list = data is List ? data : (data['data'] as List? ?? []);
-      _orders = _parseOrders(list);
-      debugPrint('Fetched ${_orders.length} orders');
-    } on DioException catch (e) {
-      _error = (e.response?.data as Map?)?['error'] as String? ?? 'خطأ في تحميل الطلبات';
-      debugPrint('OrderService fetchOrders error: ${e.message}');
-    } catch (e) {
-      _error = 'حدث خطأ غير متوقع';
-      debugPrint('OrderService fetchOrders unexpected error: $e');
-    } finally {
-      _isLoading = false;
-      notifyListeners();
-    }
   }
 
-  Future<void> fetchStats() async {
-    if (_authHeader == null) return;
-    try {
-      final res = await _dio.get('/delivery/driver/earnings');
-      final data = res.data;
-      if (data['success'] == true) {
-        _stats = DriverStats.fromJson(data['data'] ?? data);
-        notifyListeners();
-      }
-    } catch (e) {
-      debugPrint('fetchStats error: $e');
-    }
-  }
-
-  Future<void> fetchEarnings() async => fetchStats();
-
-  /// قبول الطلب.
-  ///
-  /// `POST /accept` لا `PATCH /status`: الطلب قد يكون من البركة — جاهزاً بلا
-  /// سائق — وتحديث الحالة يشترط أن يكون معيَّناً للسائق أصلاً، فيرتدّ 404.
-  /// ومسار القبول يطالب بالطلب ذرّياً فيفصل حين يضغط سائقان معاً.
-  Future<String?> acceptOrder(String orderId) async {
-    _isLoading = true;
-    notifyListeners();
-    try {
-      final res = await _dio.post('/delivery/orders/' + orderId + '/accept');
-      if (res.data['success'] == true) {
-        await refreshQuietly();
-        return null;
-      }
-      return res.data['error'] as String? ?? 'تعذّر قبول الطلب';
-    } on DioException catch (e) {
-      // 409 يعني أن سائقاً آخر سبقه — رسالة الخادم أدقّ من أي نصّ عام
-      final message = (e.response?.data as Map?)?['error'] as String?;
-      debugPrint('acceptOrder error: ' + e.toString());
-      return message ?? 'تعذّر قبول الطلب';
-    } catch (e) {
-      debugPrint('acceptOrder error: ' + e.toString());
-      return 'تعذّر قبول الطلب';
-    } finally {
-      _isLoading = false;
-      notifyListeners();
-    }
-  }
-
-  Future<bool> updateStatus(String orderId, String status) async {
-    return _updateOrderStatus(orderId, status);
-  }
-
-  /// سجلّ ما انتهى — مسلَّماً كان أو مُلغى.
-  ///
-  /// `silent` للتحديث الخلفي بعد إتمام طلب: لا يومض مؤشّر تحميل على قائمةٍ
-  /// معروضة أصلاً.
-  Future<void> fetchHistory({bool silent = false}) async {
-    if (_authHeader == null) return;
-    if (!silent) {
-      _historyLoading = true;
-      _historyError = null;
-      notifyListeners();
-    }
-    try {
-      final res = await _dio.get('/delivery/driver/history', queryParameters: {'limit': 50});
-      final data = res.data;
-      // الخادم يردّ `{data: {orders, pagination}}` لا مصفوفةً مباشرة، وقراءته
-      // كمصفوفة كانت تعطي `null` دائماً — فيبقى السجلّ فارغاً أبداً.
-      final list = data is List
-          ? data
-          : (data['data']?['orders'] as List? ?? data['data'] as List? ?? []);
-      _history = _parseOrders(list);
-      _historyError = null;
-    } on DioException catch (e) {
-      _historyError =
-          (e.response?.data as Map?)?['error'] as String? ?? 'تعذّر تحميل السجلّ';
-      debugPrint('fetchHistory error: ' + e.toString());
-    } catch (e) {
-      _historyError = 'تعذّر تحميل السجلّ';
-      debugPrint('fetchHistory error: ' + e.toString());
-    } finally {
-      _historyLoading = false;
-      notifyListeners();
-    }
-  }
-
-
-  /// تسليم الطلب.
-  ///
-  /// **الترتيب كان مقلوباً.** كان يضع الحالة `delivered` أوّلاً «لضمان قبول
-  /// الإكمال»، ثم يستدعي `/complete` — و`/complete` يشترط `delivering`
-  /// فيرتدّ 404. النتيجة: الطلب يصير `delivered` بلا تحصيل مسجَّل، وبلا
-  /// `actualDeliveryTime`، وبلا إشعار للزبون، وبلا قيد أرباح للسائق.
-  /// والفشل يُبتلع في `catch` فيبدو كل شيء ناجحاً.
-  ///
-  /// الترتيب الصحيح: إثبات ← تحصيل ← إكمال. و`/complete` هو من ينقل الحالة.
-  Future<String?> markDelivered(
-    String orderId, {
-    File? image,
-    String? paymentMethod,
-  }) async {
-    _isLoading = true;
-    notifyListeners();
-    try {
-      final order = getOrderById(orderId);
-
-      // 1) إثبات التسليم إن صُوّر
-      if (image != null) {
-        try {
-          final formData = FormData.fromMap({
-            'proof': await MultipartFile.fromFile(image.path, filename: 'proof.jpg'),
-          });
-          await _dio.post('/delivery/orders/' + orderId + '/proof', data: formData);
-        } catch (e) {
-          // صورة لم تُرفع لا تمنع تسليماً وقع فعلاً
-          debugPrint('proof upload failed: ' + e.toString());
-        }
-      }
-
-      // 2) تحصيل المبلغ — قبل الإكمال لأن الخادم يشترطه على الدفع عند الباب
-      final needsCollection = order?.needsCashCollection ?? false;
-      if (needsCollection) {
-        await _dio.post(
-          '/delivery/orders/' + orderId + '/confirm-payment',
-          data: {'paymentMethod': paymentMethod ?? order?.paymentMethod ?? 'cash'},
-        );
-      }
-
-      // 3) الإكمال — وهو من ينقل الحالة إلى delivered
-      final res = await _dio.post('/delivery/orders/' + orderId + '/complete');
-      if (res.data['success'] == true) {
-        await refreshQuietly();
-        return null;
-      }
-      return res.data['error'] as String? ?? 'تعذّر إكمال الطلب';
-    } on DioException catch (e) {
-      final message = (e.response?.data as Map?)?['error'] as String?;
-      debugPrint('markDelivered error: ' + e.toString());
-      return message ?? 'تعذّر إكمال الطلب — تحقّق من الاتصال';
-    } catch (e) {
-      debugPrint('markDelivered error: ' + e.toString());
-      return 'تعذّر إكمال الطلب';
-    } finally {
-      _isLoading = false;
-      notifyListeners();
-    }
-  }
-
-  /// تسجيل استلام المبلغ وحده — خطوة مستقلّة قبل التسليم
-  Future<String?> collectPayment(String orderId, String paymentMethod) async {
-    try {
-      final res = await _dio.post(
-        '/delivery/orders/' + orderId + '/confirm-payment',
-        data: {'paymentMethod': paymentMethod},
-      );
-      if (res.data['success'] == true) {
-        await refreshQuietly();
-        return null;
-      }
-      return res.data['error'] as String? ?? 'تعذّر تسجيل الاستلام';
-    } on DioException catch (e) {
-      return (e.response?.data as Map?)?['error'] as String? ?? 'تعذّر تسجيل الاستلام';
-    } catch (e) {
-      return 'تعذّر تسجيل الاستلام';
-    }
-  }
-
-  Future<bool> reachedRestaurant(String orderId) async {
-    try {
-      final res = await _dio.post('/delivery/orders/$orderId/reached-restaurant');
-      if (res.data['success'] == true) {
-        await fetchOrders();
-        return true;
-      }
-      return false;
-    } catch (e) {
-      debugPrint('reachedRestaurant error: $e');
-      return false;
-    }
-  }
-
-  Future<bool> _updateOrderStatus(String orderId, String status) async {
-    _isLoading = true;
-    notifyListeners();
-    try {
-      final res = await _dio.patch(
-        '/delivery/orders/$orderId/status',
-        data: {'status': status},
-      );
-      if (res.data['success'] == true) {
-        // Optimistically update the order locally
-        final idx = _orders.indexWhere((o) => o.id == orderId);
-        if (idx != -1) {
-          _orders[idx] = DeliveryOrder(
-            id: _orders[idx].id,
-            orderNumber: _orders[idx].orderNumber,
-            customerName: _orders[idx].customerName,
-            customerPhone: _orders[idx].customerPhone,
-            deliveryAddress: _orders[idx].deliveryAddress,
-            deliveryLat: _orders[idx].deliveryLat,
-            deliveryLng: _orders[idx].deliveryLng,
-            status: status,
-            total: _orders[idx].total,
-            subtotal: _orders[idx].subtotal,
-            discountAmount: _orders[idx].discountAmount,
-            deliveryFee: _orders[idx].deliveryFee,
-            isPaid: _orders[idx].isPaid,
-            paymentMethod: _orders[idx].paymentMethod,
-            createdAt: _orders[idx].createdAt,
-            notes: _orders[idx].notes,
-            restaurantName: _orders[idx].restaurantName,
-            restaurantAddress: _orders[idx].restaurantAddress,
-            restaurantLat: _orders[idx].restaurantLat,
-            restaurantLng: _orders[idx].restaurantLng,
-            items: _orders[idx].items,
-          );
-        }
-        await fetchOrders();
-        await fetchStats();
-        return true;
-      }
-      return false;
-    } catch (e) {
-      debugPrint('updateOrderStatus error: $e');
-      return false;
-    } finally {
-      _isLoading = false;
-      notifyListeners();
-    }
-  }
-
-  Future<bool> confirmPayment(String orderId, String paymentMethod) async {
-    try {
-      final res = await _dio.post(
-        '/delivery/orders/$orderId/confirm-payment',
-        data: {'paymentMethod': paymentMethod},
-      );
-      if (res.data['success'] == true) {
-        await fetchOrders();
-        return true;
-      }
-      return false;
-    } catch (e) {
-      debugPrint('confirmPayment error: $e');
-      return false;
-    }
-  }
-
-  Future<bool> rateOrder(String orderId, int stars, String? comment) async {
-    try {
-      final res = await _dio.post(
-        '/delivery/orders/$orderId/rate',
-        data: {'stars': stars, 'comment': comment ?? ''},
-      );
-      return res.data['success'] == true;
-    } catch (e) {
-      debugPrint('rateOrder error: $e');
-      return false;
-    }
-  }
-
-  /// يبحث في العاملة ثمّ في السجلّ.
-  ///
-  /// كان يبحث في `_orders` وحدها — والطلب المسلَّم ليس فيها بل في `_history`.
-  /// فنقرُ طلبٍ من السجلّ كان يفتح شاشةً تقول «الطلب غير موجود» وهو معروضٌ
-  /// في القائمة التي نُقر منها.
-  DeliveryOrder? getOrderById(String orderId) {
-    for (final order in _orders) {
-      if (order.id == orderId) return order;
-    }
-    for (final order in _history) {
-      if (order.id == orderId) return order;
-    }
-    return null;
-  }
-
-  /// دورة احتياطية.
-  ///
-  /// السوكِت هو المصدر الأساسي بعد إصلاح أسماء الأحداث؛ هذه تمسك ما يضيع
-  /// حين تنقطع الشبكة أو ينام النظام. لذلك صارت أبطأ: كانت كل ٣٠ ثانية
-  /// وهي المصدر الوحيد فعلياً، فتستهلك بطارية السائق طوال نوبته.
-  void startPolling() {
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(
-      const Duration(seconds: AppConfig.pollIntervalSeconds),
-      (_) async {
-        await fetchOrders();
-        await fetchStats();
-      },
+  Future<PageResult<DeliveryOrder>> _fetchHistory(HistoryFilter filter, int page) async {
+    final res = await api.get('/delivery/driver/history', query: {
+      'page': page,
+      'limit': pageSize,
+      // التصفية على الخادم: تصفيةُ ما حُمّل وحده تُظهر «لا ملغاة» وهي في
+      // الصفحة الثالثة
+      if (filter == HistoryFilter.delivered) 'status': 'delivered,served',
+      if (filter == HistoryFilter.cancelled) 'status': 'cancelled',
+    });
+    final data = res['data'];
+    final info = data is Map ? data['pagination'] as Map? : null;
+    final pages = (info?['pages'] as num?)?.toInt() ?? page;
+    return PageResult(
+      _parse(data is Map ? data['orders'] : data),
+      next: page < pages ? page + 1 : null,
+      total: (info?['total'] as num?)?.toInt(),
     );
   }
 
-  /// تحديث فوري يستدعيه السوكِت — بلا شاشة تحميل تقفز أمام السائق
-  Future<void> refreshQuietly() async {
-    await fetchOrders();
-    await fetchStats();
-    // السجلّ معه: الطلب الذي يخرج من القائمة العاملة يجب أن يظهر في
-    // «المكتملة» فوراً، وإلا بدا وكأنه اختفى
-    await fetchHistory(silent: true);
+  // ─── القبول ───
+
+  /// قبولٌ واحد في كل لحظة مهما تعدّدت الضغطات والطلبات.
+  Future<ActionResult> accept(String id) {
+    final running = _accepting;
+    if (running != null) {
+      return running.id == id
+          ? running.future
+          : Future.value(const ActionResult.failure('انتظر نتيجة الطلب الذي قبلته للتوّ'));
+    }
+    final current = active.firstOrNull;
+    if (current != null) {
+      return Future.value(current.id == id
+          ? const ActionResult.success()
+          : const ActionResult.failure('أكمل طلبك الحالي ثم اقبل غيره'));
+    }
+    final future = _accept(id).whenComplete(() {
+      _accepting = null;
+      notifyListeners();
+    });
+    _accepting = (id: id, future: future);
+    notifyListeners();
+    return future;
   }
 
-  /// حضور السائق.
-  ///
-  /// كان الزرّ يشغّل تتبّع الموقع محلياً ولا يخبر الخادم. و
-  /// `assignDeliveryDriver` يرفض التعيين لسائق غير متصل (403)، فالسائق
-  /// «متاح» على شاشته و«غير متاح» عند التاجر — ولا يصله طلب أبداً.
-  Future<bool> setOnline(bool online) async {
-    if (_authHeader == null) return false;
+  Future<ActionResult> _accept(String id) async {
+    final epoch = _epoch;
     try {
-      await _dio.post(online ? '/delivery/driver/online' : '/delivery/driver/offline');
-      return true;
-    } catch (e) {
-      debugPrint('setOnline error: $e');
-      return false;
+      await api.post('/delivery/orders/$id/accept');
+      if (epoch == _epoch) _mutate(id, (o) => o.copyWith(status: 'delivering', isAvailable: false));
+      unawaited(refresh());
+      return const ActionResult.success();
+    } on ApiFailure catch (e) {
+      if (e.kind == FailureKind.conflict) {
+        _remove(id);
+        unawaited(refresh());
+        return ActionResult.failure(e.message);
+      }
+      if (e.kind == FailureKind.unauthorized || e.kind == FailureKind.rateLimited) {
+        return ActionResult.failure(e.message);
+      }
+
+      // الردّ ضاع، أو قال «لديك طلب قيد التوصيل» لأن هذا الطلب نفسه صار له
+      // في محاولةٍ سابقة. القائمة على الخادم هي الحكم.
+      try {
+        final rows = await _loadOrders();
+        if (epoch != _epoch) return const ActionResult.failure('انتهت الجلسة');
+        _revision++;
+        _apply(rows);
+        notifyListeners();
+        final order = rows.where((o) => o.id == id).firstOrNull;
+        if (order != null && order.isDelivering) return const ActionResult.success();
+        if (order == null) return const ActionResult.failure('لم يعد هذا الطلب متاحاً');
+        return ActionResult.failure(e.message);
+      } on ApiFailure {
+        return const ActionResult.failure('انقطع الاتصال قبل وصول الردّ. إن كان الطلب لك فسيظهر عند عودته');
+      }
     }
   }
 
-  Future<bool> fetchAvailability() async {
-    if (_authHeader == null) return false;
+  // ─── الاستلام من المحل ───
+
+  Future<ActionResult> markPickedUp(String id) {
+    final running = _pickingUp[id];
+    if (running != null) return running;
+    // قوسان لا سهم: `remove` يعيد الـFuture نفسه، و`whenComplete` ينتظر ما
+    // يعود إليه — فينتظر نفسه إلى الأبد
+    return _pickingUp[id] = _markPickedUp(id).whenComplete(() {
+      _pickingUp.remove(id);
+    });
+  }
+
+  Future<ActionResult> _markPickedUp(String id) async {
+    // المرحلة تتقدّم فوراً: السائق يحمل الطلب بيده، والشبكة تلحق
+    _pickedUpLocally.add(id);
+    _mutate(id, (o) => o.copyWith(pickedUp: true));
     try {
-      final res = await _dio.get('/delivery/driver/availability');
-      final data = res.data['data'] ?? res.data;
+      await api.post('/delivery/orders/$id/reached-restaurant');
+      return const ActionResult.success();
+    } on ApiFailure catch (e) {
+      if (e.isAmbiguous || e.kind == FailureKind.rateLimited) return const ActionResult.success();
+      _pickedUpLocally.remove(id);
+      _mutate(id, (o) => o.copyWith(pickedUp: false));
+      unawaited(refresh());
+      return ActionResult.failure(
+          e.kind == FailureKind.notFound ? 'تغيّرت حالة هذا الطلب. راجع المحل' : e.message);
+    }
+  }
+
+  Future<void> _retryPickups() async {
+    for (final id in _pickedUpLocally.toList()) {
+      if (!_orders.any((o) => o.id == id && o.isDelivering)) {
+        _pickedUpLocally.remove(id);
+        continue;
+      }
+      if (_pickingUp.containsKey(id)) continue;
+      try {
+        await api.post('/delivery/orders/$id/reached-restaurant');
+      } on ApiFailure {
+        return;
+      }
+    }
+  }
+
+  // ─── التسليم ───
+
+  Future<DeliveryOutcome> deliver(DeliveryOrder order, {String? paymentMethod, String? proofPath}) async {
+    final outcome = await outbox.submit(PendingDelivery(
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      paymentMethod: order.needsCollection ? paymentMethod ?? order.paymentMethod : null,
+      amount: order.amountDue,
+      proofPath: proofPath,
+    ));
+    if (outcome.result == DeliveryResult.delivered) _afterDelivery(order.id);
+    if (outcome.result == DeliveryResult.rejected) unawaited(refresh());
+    return outcome;
+  }
+
+  /// يرسل ما علق ثم يحدّث الأرقام إن خرج منه شيء
+  Future<void> flushOutbox() async {
+    final before = outbox.entries.length;
+    if (before == 0) return;
+    await outbox.flush();
+    if (outbox.entries.length < before) _afterDelivery(null);
+  }
+
+  void _afterDelivery(String? id) {
+    if (id != null) _remove(id);
+    unawaited(refresh());
+    unawaited(fetchStats());
+    for (final list in _history.values) {
+      if (list.loaded) unawaited(list.refresh());
+    }
+  }
+
+  // ─── الحضور والدعم ───
+
+  Future<ActionResult> setOnline(bool online) async {
+    try {
+      await api.post(online ? '/delivery/driver/online' : '/delivery/driver/offline');
+      return const ActionResult.success();
+    } on ApiFailure catch (e) {
+      return ActionResult.failure(e.message);
+    }
+  }
+
+  Future<bool?> fetchOnline() async {
+    try {
+      final data = (await api.get('/delivery/driver/availability'))['data'] as Map;
       return data['isOnline'] == true;
-    } catch (e) {
-      debugPrint('fetchAvailability error: $e');
-      return false;
+    } catch (_) {
+      return null;
     }
   }
 
-  void stopPolling() {
-    _pollTimer?.cancel();
-    _pollTimer = null;
+  void _mutate(String id, DeliveryOrder Function(DeliveryOrder) update) {
+    _revision++;
+    _orders = List.unmodifiable(_orders.map((o) => o.id == id ? update(o) : o));
+    notifyListeners();
+  }
+
+  void _remove(String id) {
+    _revision++;
+    _orders = List.unmodifiable(_orders.where((o) => o.id != id));
+    notifyListeners();
+  }
+
+  /// يمحو كل أثرٍ للسائق السابق
+  void reset() {
+    _epoch++;
+    _revision++;
+    _orders = const [];
+    _loaded = _loading = false;
+    _error = _statsError = null;
+    _refreshing = null;
+    _refreshAgain = false;
+    _seen.clear();
+    _stats.clear();
+    _pickedUpLocally.clear();
+    for (final list in _history.values) {
+      list.clear();
+    }
+    notifyListeners();
   }
 
   @override
   void dispose() {
-    stopPolling();
+    outbox.removeListener(notifyListeners);
+    _newOrders.close();
+    for (final list in _history.values) {
+      list.dispose();
+    }
     super.dispose();
   }
 }

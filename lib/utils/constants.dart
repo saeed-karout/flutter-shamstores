@@ -15,58 +15,37 @@ class AppConfig {
     defaultValue: 'https://shamstores.com',
   );
   static const String appName = 'Shamstores Driver';
+
+  /// نمط خريطةٍ بديل (رابط `style.json`). فارغٌ يعني النمط المضمَّن.
+  static const String mapStyleUrl = String.fromEnvironment('MAP_STYLE_URL');
+
   static const Duration connectTimeout = Duration(seconds: 15);
   static const Duration receiveTimeout = Duration(seconds: 30);
-
-  /// كل كم ثانية يُرفع الموقع.
-  ///
-  /// التاجر يتتبّع السائق على الخريطة، ونقطةٌ تتحرّك كل دقيقة تبدو معلّقة.
-  /// وخمس عشرة ثانية توازن بين وضوح الحركة وبطارية الهاتف.
-  static const int locationUpdateInterval = 15;
-
-  /// دورة الاحتياط حين ينقطع السوكِت — لا بديلاً عنه.
-  static const int pollIntervalSeconds = 45;
 }
 
 class AppRoutes {
-  static const String splash = '/';
   static const String login = '/login';
   static const String home = '/home';
   static const String orderDetail = '/order-detail';
-  static const String tracking = '/tracking';
-  static const String earnings = '/earnings';
-  static const String profile = '/profile';
+  static const String trip = '/trip';
 }
 
-/// أحداث السوكِت كما يبثّها الخادم في `backend/src/realtime/socket.ts`.
+/// لوحة التطبيق: حبرٌ أخضر على ورقٍ فاتح، والليموني للفعل التالي وحده.
 ///
-/// كان التطبيق يستمع إلى `new_order` و`order_status_updated` — اسمان لا
-/// يبثّهما الخادم إطلاقاً. فبقي السائق ينتظر دورة الاستطلاع كاملةً قبل أن
-/// يرى طلباً وصل قبل نصف دقيقة، والتطبيق يبدو بطيئاً وهو سليم.
-class SocketEvents {
-  static const String notification = 'notification:new';
-  static const String orderUpdated = 'order:updated';
-  static const String dataChanged = 'data:changed';
-}
-
+/// السائق يقرأ تحت الشمس وبنظرة: التباين أولاً، ولونٌ واحد يقول «اضغط هنا».
 class AppColors {
-  static const Color primary = Color(0xFF0F2921);
-  static const Color secondary = Color(0xFF1E4D3F);
-  static const Color accent = Color(0xFFC8E235);
-  static const Color dark = Color(0xFF091612);
+  static const Color ink = Color(0xFF0F2921);
+  static const Color inkSoft = Color(0xFF1E4D3F);
+  static const Color go = Color(0xFFC8E235);
+  static const Color paper = Color(0xFFF3F6F1);
   static const Color surface = Color(0xFFFFFFFF);
-  static const Color textLight = Color(0xFFE8F5E9);
-  static const Color textDark = Color(0xFF1A1A1A);
-  static const Color white = Color(0xFFFFFFFF);
-  static const Color error = Color(0xFFD32F2F);
-  static const Color warning = Color(0xFFFFA000);
-  static const Color success = Color(0xFF388E3C);
-  static const Color info = Color(0xFF1976D2);
-  static const Color cardBg = Color(0xFFFFFFFF);
-  static const Color background = Color(0xFFF0F4F3);
-  static const Color border = Color(0xFFEEEEEE);
-  static const Color muted = Color(0xFF9E9E9E);
-  static const Color textMuted = Color(0xFF757575);
+  static const Color line = Color(0xFFDFE6DD);
+  static const Color muted = Color(0xFF56675F);
+  static const Color success = Color(0xFF1F7A45);
+  static const Color warning = Color(0xFF9A5B00);
+  static const Color warningSoft = Color(0xFFFFF1D6);
+  static const Color error = Color(0xFFBF2C2C);
+  static const Color info = Color(0xFF1B62A5);
 }
 
 /// حالات الطلب.
@@ -104,7 +83,7 @@ class OrderStatusHelper {
       'pending': AppColors.info,
       'preparing': AppColors.warning,
       'ready': AppColors.info,
-      'delivering': AppColors.primary,
+      'delivering': AppColors.ink,
       'delivered': AppColors.success,
       'served': AppColors.success,
       'cancelled': AppColors.error,

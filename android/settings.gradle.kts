@@ -23,7 +23,10 @@ plugins {
     // Kotlin 2.1: حزم Firebase الحديثة تستدعي `JvmTarget.fromTarget` التي لا
     // وجود لها في 1.9.25، فيفشل البناء عند تقييم مشروع firebase_core. وFlutter
     // نفسه ينبّه أن دعم ما دون 2.1.0 يوشك أن يسقط.
-    id("org.jetbrains.kotlin.android") version "2.1.0" apply false
+    //
+    // و2.2 لأن مكتبة الخرائط تجلب play-services-location المبنية بـKotlin 2.3،
+    // ومترجم 2.1 لا يقرأ بياناتها الوصفية.
+    id("org.jetbrains.kotlin.android") version "2.2.21" apply false
     // إضافة Google Services: تقرأ google-services.json وتولّد إعداد Firebase
     // في وقت البناء. بدونها يُقلع التطبيق ويرمي «No Firebase App» عند أوّل
     // استدعاء، فلا إشعارات ولا سبب ظاهر.

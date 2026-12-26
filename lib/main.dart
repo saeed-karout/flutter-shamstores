@@ -4,101 +4,95 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
 
-import 'services/auth_service.dart';
-import 'services/order_service.dart';
-import 'services/location_service.dart';
-import 'services/inbox_service.dart';
-import 'services/push_service.dart';
-import 'services/socket_service.dart';
-import 'screens/splash_screen.dart';
-import 'screens/login_screen.dart';
-import 'screens/home_screen.dart';
+import 'core/api_client.dart';
+import 'screens/gate.dart';
 import 'screens/order_detail_screen.dart';
-import 'screens/tracking_screen.dart';
+import 'screens/trip_screen.dart';
+import 'services/auth_service.dart';
+import 'services/delivery_outbox.dart';
+import 'services/driver_session.dart';
+import 'services/inbox_service.dart';
+import 'services/location_service.dart';
+import 'services/order_service.dart';
+import 'services/push_service.dart';
+import 'services/route_service.dart';
+import 'services/socket_service.dart';
 import 'utils/app_theme.dart';
 import 'utils/constants.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // بلا هذا يرمي `DateFormat(..., 'ar')` استثناء LocaleDataException عند أول
-  // تاريخ يُعرض — وشاشة السجلّ كلّها تواريخ.
+  // بلا هذا يرمي `DateFormat(..., 'ar')` استثناء LocaleDataException
   await initializeDateFormatting('ar');
-  // الإشعارات تُهيَّأ قبل runApp: معالج الخلفية يجب أن يُسجَّل
-  // قبل أن يوقظ النظام التطبيق برسالة
+  // قبل runApp: معالج الخلفية يُسجَّل قبل أن يوقظ النظام التطبيق برسالة
   await PushService.init();
-  await SystemChrome.setPreferredOrientations([
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
-  ]);
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    // شريط الحالة فوق شريط تطبيق داكن، فأيقوناته فاتحة
-    statusBarIconBrightness: Brightness.light,
-    systemNavigationBarColor: AppColors.white,
-    systemNavigationBarIconBrightness: Brightness.dark,
-  ));
-  runApp(const ShamDeliveryApp());
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]);
+  runApp(ShamDeliveryApp(api: ApiClient()));
 }
 
 class ShamDeliveryApp extends StatelessWidget {
-  const ShamDeliveryApp({super.key});
+  final ApiClient api;
+
+  /// تُستبدل في الاختبارات فقط
+  final SocketService Function()? socket;
+  final RouteService? routes;
+
+  const ShamDeliveryApp({super.key, required this.api, this.socket, this.routes});
 
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => AuthService()),
-        ChangeNotifierProvider(create: (_) => OrderService()),
-        ChangeNotifierProvider(create: (_) => LocationService()),
-        ChangeNotifierProvider(create: (_) => SocketService()),
-        // يشارك عميل `OrderService` نفسه: عنوانٌ واحد ورمزٌ واحد، فلا
-        // يبقى صندوق الوارد بلا مصادقة حين يسجّل السائق دخوله
+        // عميلٌ واحد ورمزٌ واحد لكل الخدمات
+        Provider.value(value: api),
+        Provider(create: (_) => routes ?? RouteService()),
+        ChangeNotifierProvider(create: (_) => AuthService(api)),
+        ChangeNotifierProvider(create: (_) => DeliveryOutbox(api)),
+        ChangeNotifierProvider(create: (c) => OrderService(api, c.read<DeliveryOutbox>())),
+        ChangeNotifierProvider(create: (_) => LocationService(api)),
+        ChangeNotifierProvider(create: (_) => InboxService(api)),
+        ChangeNotifierProvider(create: (_) => socket?.call() ?? SocketService()),
         ChangeNotifierProvider(
-          create: (ctx) => InboxService(ctx.read<OrderService>().client),
+          lazy: false,
+          create: (c) => DriverSession(
+            api: api,
+            auth: c.read<AuthService>(),
+            orders: c.read<OrderService>(),
+            inbox: c.read<InboxService>(),
+            location: c.read<LocationService>(),
+            socket: c.read<SocketService>(),
+          ),
         ),
       ],
       child: MaterialApp(
         title: AppConfig.appName,
         debugShowCheckedModeBanner: false,
-        // **الوضع الفاتح دائماً.**
-        //
-        // `ThemeMode.system` كان يجعل مظهر التطبيق يتبع هاتف السائق: نصفهم
-        // يفتحه فاتحاً ونصفهم داكناً، فيصير شكلٌ واحد مستحيلاً وتُختبَر
-        // شاشةٌ ويشتكي من رأى غيرها. والألوان في `AppColors` مضبوطة للفاتح
-        // أصلاً (بطاقات بيضاء، نصّ داكن)، فالوضع الداكن كان يخلطها.
+        // الوضع الفاتح دائماً: مظهرٌ واحد لكل السائقين مهما كان ضبط هاتفهم
         theme: AppTheme.lightTheme,
         themeMode: ThemeMode.light,
         locale: const Locale('ar', 'SA'),
         supportedLocales: const [Locale('ar', 'SA'), Locale('en', 'US')],
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        builder: (context, child) => Directionality(
-          textDirection: TextDirection.rtl,
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: const SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.dark,
+            statusBarBrightness: Brightness.light,
+            systemNavigationBarColor: AppColors.surface,
+            systemNavigationBarIconBrightness: Brightness.dark,
+          ),
           child: child!,
         ),
-        initialRoute: AppRoutes.splash,
-        routes: {
-          AppRoutes.splash: (_) => const SplashScreen(),
-          AppRoutes.login: (_) => const LoginScreen(),
-          AppRoutes.home: (_) => const HomeScreen(),
-        },
+        home: const Gate(),
         onGenerateRoute: (settings) {
-          if (settings.name == AppRoutes.orderDetail) {
-            final orderId = settings.arguments as String;
-            return MaterialPageRoute(
-              builder: (_) => OrderDetailScreen(orderId: orderId),
-            );
-          }
-          if (settings.name == AppRoutes.tracking) {
-            final orderId = settings.arguments as String;
-            return MaterialPageRoute(
-              builder: (_) => TrackingScreen(orderId: orderId),
-            );
-          }
-          return null;
+          final id = settings.arguments;
+          if (id is! String) return null;
+          return switch (settings.name) {
+            AppRoutes.orderDetail =>
+              MaterialPageRoute(settings: settings, builder: (_) => OrderDetailScreen(orderId: id)),
+            AppRoutes.trip => MaterialPageRoute(settings: settings, builder: (_) => TripScreen(orderId: id)),
+            _ => null,
+          };
         },
       ),
     );

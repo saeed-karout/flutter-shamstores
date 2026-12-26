@@ -66,5 +66,18 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>نستعمل موقعك أثناء اتصالك لعرض الطلبات القريبة ورسم الطريق وإعلام المحل بوصولك.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>يستمر تحديث موقعك والشاشة مقفلة ما دمت متصلاً، ويتوقف حين تنهي نوبتك.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>لتصوير إثبات تسليم الطلب.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>لاختيار صورة إثبات التسليم.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>remote-notification</string>
+	</array>
 </dict>
 </plist>

@@ -45,9 +45,9 @@ class DateFmt {
 
     final diff = DateTime.now().difference(parsed);
     if (diff.inMinutes < 1) return 'الآن';
-    if (diff.inMinutes < 60) return 'قبل ${diff.inMinutes} دقيقة';
-    if (diff.inHours < 24) return 'قبل ${diff.inHours} ساعة';
-    if (diff.inDays < 7) return 'قبل ${diff.inDays} يوم';
+    if (diff.inMinutes < 60) return 'قبل ${counted(diff.inMinutes, 'دقيقة', 'دقيقتين', 'دقائق')}';
+    if (diff.inHours < 24) return 'قبل ${counted(diff.inHours, 'ساعة', 'ساعتين', 'ساعات')}';
+    if (diff.inDays < 7) return 'قبل ${counted(diff.inDays, 'يوم', 'يومين', 'أيام')}';
     return date(iso);
   }
 
@@ -56,4 +56,23 @@ class DateFmt {
     // التوقيت يصل عالمياً؛ عرضه بلا تحويل يخطئ بساعتين أو ثلاث
     return DateTime.tryParse(iso)?.toLocal();
   }
+}
+
+/// العدد مع معدوده: «دقيقتين» و«5 دقائق» و«20 دقيقة»
+String counted(int n, String one, String two, String few) => switch (n) {
+      1 => one,
+      2 => two,
+      >= 3 && <= 10 => '$n $few',
+      _ => '$n $one',
+    };
+
+/// رقم واتساب بالصيغة الدولية.
+///
+/// «0933…» كما يكتبه الزبون لا يفتح محادثة: واتساب يشترط رمز الدولة.
+String whatsAppNumber(String phone) {
+  final digits = phone.replaceAll(RegExp(r'\D'), '');
+  if (digits.startsWith('00')) return digits.substring(2);
+  if (digits.startsWith('0')) return '963${digits.substring(1)}';
+  if (digits.length == 9 && digits.startsWith('9')) return '963$digits';
+  return digits;
 }

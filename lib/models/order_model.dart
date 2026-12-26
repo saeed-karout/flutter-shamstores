@@ -1,5 +1,32 @@
 import 'package:characters/characters.dart';
 
+double _double(dynamic value, [double fallback = 0]) {
+  if (value is num) return value.toDouble();
+  return double.tryParse('${value ?? ''}') ?? fallback;
+}
+
+/// الإحداثيات: `null` لا صفر. الصفر نقطةٌ في خليج غينيا، وطلبٌ بلا موقع كان
+/// يُرسم هناك وتُحسب مسافته بآلاف الكيلومترات.
+double? _coordinate(dynamic value) {
+  final parsed = value is num ? value.toDouble() : double.tryParse('${value ?? ''}');
+  return parsed == null || parsed == 0 || !parsed.isFinite ? null : parsed;
+}
+
+bool _bool(dynamic value) => value == true || value == 1 || value == 'true' || value == '1';
+
+String? _text(dynamic value) {
+  if (value == null) return null;
+  final text = value.toString().trim();
+  return text.isEmpty ? null : text;
+}
+
+/// أين السائق من الطلب.
+///
+/// **الخادم يضع `delivering` لحظة القبول** لا لحظة الاستلام. فقراءة الحالة
+/// وحدها كانت توجّه السائق إلى الزبون قبل أن يمرّ بالمحل. الفارق في
+/// `driverReachedAt`: يُسجَّل حين يستلم الطلب فعلاً.
+enum TripStage { waiting, toPickup, toCustomer, done }
+
 class DeliveryOrder {
   final String id;
   final String orderNumber;
@@ -14,28 +41,32 @@ class DeliveryOrder {
   final double subtotal;
   final double discountAmount;
   final double deliveryFee;
-  final String? couponCode;
+  final double depositPaid;
   final bool isPaid;
+  final bool paymentCollected;
   final String paymentMethod;
   final String createdAt;
   final String? notes;
   final String? restaurantName;
   final String? restaurantAddress;
+  final String? restaurantPhone;
   final double? restaurantLat;
   final double? restaurantLng;
-  /// الزمن المتوقّع بالدقائق.
-  ///
-  /// **كان `String?` والعمود في القاعدة `Int?`.** فكل طلبٍ عُيّن تلقائياً
-  /// (والتعيين التلقائي يكتب ٦٠) كان `60 as String?` يرمي `TypeError`،
-  /// والرمية تخرج من `map` فتُلغي **القائمة كلها** — لا الطلب وحده. فيرى
-  /// السائق «لا توجد طلبات جاهزة للاستلام» وثلاثة طلباتٍ تنتظره.
+
+  /// بالدقائق. العمود عددٌ صحيح، وقراءته نصاً كانت تُسقط القائمة كلها.
   final int? estimatedDeliveryTime;
   final List<OrderItem> items;
 
-  /// طلبٌ جاهز بلا سائق: يراه كل سائقي النشاط ويسبق إليه أوّلهم
+  /// جاهزٌ بلا سائق: يراه سائقو النشاط ويسبق إليه أوّلهم
   final bool isAvailable;
+  final bool pickedUp;
 
-  DeliveryOrder({
+  /// التاجر وعد الزبون بمعاينة البضاعة قبل الدفع
+  final bool inspectionAllowed;
+  final bool isGift;
+  final bool hidePrices;
+
+  const DeliveryOrder({
     required this.id,
     required this.orderNumber,
     this.customerName,
@@ -49,106 +80,140 @@ class DeliveryOrder {
     this.subtotal = 0,
     this.discountAmount = 0,
     this.deliveryFee = 0,
-    this.couponCode,
+    this.depositPaid = 0,
     this.isPaid = false,
+    this.paymentCollected = false,
     this.paymentMethod = 'cash',
     required this.createdAt,
     this.notes,
     this.restaurantName,
     this.restaurantAddress,
+    this.restaurantPhone,
     this.restaurantLat,
     this.restaurantLng,
     this.estimatedDeliveryTime,
     this.items = const [],
     this.isAvailable = false,
+    this.pickedUp = false,
+    this.inspectionAllowed = false,
+    this.isGift = false,
+    this.hidePrices = false,
   });
 
   factory DeliveryOrder.fromJson(Map<String, dynamic> json) {
-    double parseDouble(dynamic value, [double defaultValue = 0.0]) {
-      if (value == null) return defaultValue;
-      if (value is num) return value.toDouble();
-      return double.tryParse(value.toString()) ?? defaultValue;
-    }
-
-    // الإحداثيات: `null` لا صفر.
-    //
-    // صفرٌ إحداثيةٌ صحيحة — نقطةٌ في خليج غينيا. فطلبٌ بلا موقع كان يرسم
-    // دبوساً هناك ويحسب المسافة بآلاف الكيلومترات، وهو أسوأ من ألّا يُرسم.
-    double? parseNullableDouble(dynamic value) {
-      if (value == null) return null;
-      final parsed = value is num ? value.toDouble() : double.tryParse(value.toString());
-      if (parsed == null || parsed == 0) return null;
-      return parsed;
-    }
+    final business = json['restaurant'] ?? json['store'];
+    final place = business is Map ? business : const {};
+    final creator = json['creator'] is Map ? json['creator'] as Map : const {};
+    final id = _text(json['id']);
+    if (id == null) throw const FormatException('order without id');
 
     return DeliveryOrder(
-      id: json['id']?.toString() ?? '',
-      orderNumber: json['orderNumber']?.toString() ?? '',
-      customerName: json['customerName'] as String?,
-      customerPhone: json['customerPhone'] as String?,
-      customerAvatar: json['customerAvatar'] as String? ?? json['creator']?['avatarUrl'] as String?,
-      deliveryAddress: json['deliveryAddress'] as String?,
-      deliveryLat: parseNullableDouble(json['deliveryLat']),
-      deliveryLng: parseNullableDouble(json['deliveryLng']),
-      status: json['status'] as String? ?? 'pending',
-      total: parseDouble(json['total']),
-      subtotal: parseDouble(json['subtotal']),
-      discountAmount: parseDouble(json['discountAmount']),
-      deliveryFee: parseDouble(json['deliveryFee']),
-      couponCode: json['couponCode'] as String?,
-      isPaid: json['isPaid'] is bool ? json['isPaid'] : (json['isPaid']?.toString() == 'true' || json['isPaid']?.toString() == '1'),
-      paymentMethod: json['paymentMethod'] as String? ?? 'cash',
-      createdAt: json['createdAt'] as String? ?? '',
-      notes: json['notes'] as String?,
-      restaurantName: json['restaurantName'] as String? ??
-          json['restaurant']?['name'] as String? ??
-          json['store']?['name'] as String?,
-      restaurantAddress: json['restaurantAddress'] as String? ??
-          json['restaurant']?['address'] as String? ??
-          json['store']?['address'] as String?,
-      restaurantLat: parseNullableDouble(
-          json['restaurantLat'] ?? json['restaurant']?['latitude'] ?? json['store']?['latitude']),
-      restaurantLng: parseNullableDouble(
-          json['restaurantLng'] ?? json['restaurant']?['longitude'] ?? json['store']?['longitude']),
+      id: id,
+      orderNumber: _text(json['orderNumber']) ?? '',
+      customerName: _text(json['customerName']),
+      customerPhone: _text(json['customerPhone']),
+      customerAvatar: _text(json['customerAvatar'] ?? creator['avatarUrl']),
+      deliveryAddress: _text(json['deliveryAddress']),
+      deliveryLat: _coordinate(json['deliveryLat']),
+      deliveryLng: _coordinate(json['deliveryLng']),
+      status: _text(json['status']) ?? 'pending',
+      total: _double(json['total']),
+      subtotal: _double(json['subtotal']),
+      discountAmount: _double(json['discountAmount']),
+      deliveryFee: _double(json['deliveryFee']),
+      depositPaid: json['depositPaidAt'] == null ? 0 : _double(json['depositAmount']),
+      isPaid: _bool(json['isPaid']),
+      paymentCollected: json['paymentCollectedAt'] != null,
+      paymentMethod: _text(json['paymentMethod']) ?? 'cash',
+      createdAt: _text(json['createdAt']) ?? '',
+      notes: _text(json['notes']),
+      restaurantName: _text(json['restaurantName'] ?? place['name']),
+      restaurantAddress: _text(json['restaurantAddress'] ?? place['address']),
+      restaurantPhone: _text(json['restaurantPhone'] ?? place['phone']),
+      restaurantLat: _coordinate(json['restaurantLat'] ?? place['latitude']),
+      restaurantLng: _coordinate(json['restaurantLng'] ?? place['longitude']),
       estimatedDeliveryTime: switch (json['estimatedDeliveryTime']) {
         final num n => n.round(),
         final String s => int.tryParse(s),
         _ => null,
       },
       isAvailable: json['isAvailable'] == true,
-      items: (json['orderItems'] as List<dynamic>?)
-              ?.map((e) => OrderItem.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          [],
+      pickedUp: json['driverReachedAt'] != null,
+      inspectionAllowed: _bool(json['inspectionAllowed']),
+      isGift: _bool(json['isGift']),
+      hidePrices: _bool(json['giftHidePrices']),
+      items: [
+        for (final item in json['orderItems'] is List ? json['orderItems'] as List : const [])
+          if (item is Map) OrderItem.fromJson(Map<String, dynamic>.from(item)),
+      ],
     );
   }
 
-  bool get needsCashCollection => !isPaid && paymentMethod == 'cash';
+  DeliveryOrder copyWith({String? status, bool? isAvailable, bool? pickedUp}) => DeliveryOrder(
+        id: id,
+        orderNumber: orderNumber,
+        customerName: customerName,
+        customerPhone: customerPhone,
+        customerAvatar: customerAvatar,
+        deliveryAddress: deliveryAddress,
+        deliveryLat: deliveryLat,
+        deliveryLng: deliveryLng,
+        status: status ?? this.status,
+        total: total,
+        subtotal: subtotal,
+        discountAmount: discountAmount,
+        deliveryFee: deliveryFee,
+        depositPaid: depositPaid,
+        isPaid: isPaid,
+        paymentCollected: paymentCollected,
+        paymentMethod: paymentMethod,
+        createdAt: createdAt,
+        notes: notes,
+        restaurantName: restaurantName,
+        restaurantAddress: restaurantAddress,
+        restaurantPhone: restaurantPhone,
+        restaurantLat: restaurantLat,
+        restaurantLng: restaurantLng,
+        estimatedDeliveryTime: estimatedDeliveryTime,
+        items: items,
+        isAvailable: isAvailable ?? this.isAvailable,
+        pickedUp: pickedUp ?? this.pickedUp,
+        inspectionAllowed: inspectionAllowed,
+        isGift: isGift,
+        hidePrices: hidePrices,
+      );
 
-  // الحالات تطابق تعداد Prisma. كانت تذكر `accepted` و`completed` ولا وجود
-  // لهما، فيسقط كل طلب من كل تصفية ويرى السائق قوائم فارغة وطلباته موجودة.
-  bool get isActive => ['preparing', 'ready', 'delivering'].contains(status);
-  bool get isCompleted => ['delivered', 'served'].contains(status);
+  /// النقد وشام كاش يُحصَّلان عند الباب، والخادم يشترط تسجيلهما قبل الإكمال.
+  /// كان الشرط هنا للنقد وحده، فيعلق كل طلب شام كاش بلا طريقٍ لإكماله.
+  bool get needsCollection =>
+      !isPaid && !paymentCollected && (paymentMethod == 'cash' || paymentMethod == 'sham_cash');
+
+  /// ما يقبضه السائق: الإجمالي ناقصاً عربوناً دُفع مسبقاً
+  double get amountDue => (total - depositPaid).clamp(0, double.infinity).toDouble();
+
+  TripStage get stage => switch (status) {
+        'delivering' => pickedUp ? TripStage.toCustomer : TripStage.toPickup,
+        'delivered' || 'served' || 'cancelled' => TripStage.done,
+        _ => TripStage.waiting,
+      };
+
+  bool get isReady => status == 'ready';
+  bool get isDelivering => status == 'delivering';
+  bool get isCompleted => status == 'delivered' || status == 'served';
   bool get isCancelled => status == 'cancelled';
-
-  /// جاهزٌ للاستلام من المحلّ — أوّل ما يبحث عنه السائق في قائمته
-  bool get awaitingPickup => status == 'ready';
-  bool get onTheWay => status == 'delivering';
-
-  /// أوّل حرف من اسم الزبون — يُرسَم حين لا صورة، بدل أيقونة عامّة واحدة
-  /// تتكرّر على كل الطلبات فلا تميّز شيئاً
-  String get customerInitial {
-    final name = (customerName ?? '').trim();
-    return name.isEmpty ? '؟' : name.characters.first;
-  }
 
   bool get hasPickupPoint => restaurantLat != null && restaurantLng != null;
   bool get hasDropPoint => deliveryLat != null && deliveryLng != null;
 
-  String get itemsSummary {
-    if (items.isEmpty) return 'لا يوجد أصناف';
-    return items.map((i) => '${i.itemName} (x${i.quantity})').join('، ');
+  String get customerInitial {
+    final name = customerName ?? '';
+    return name.isEmpty ? '؟' : name.characters.first;
   }
+
+  int get itemCount => items.fold(0, (sum, item) => sum + item.quantity);
+
+  String get itemsSummary =>
+      items.isEmpty ? 'لا تفاصيل للأصناف' : items.map((i) => '${i.itemName} ×${i.quantity}').join('، ');
 }
 
 class OrderItem {
@@ -159,7 +224,7 @@ class OrderItem {
   final String? size;
   final String? notes;
 
-  OrderItem({
+  const OrderItem({
     required this.id,
     required this.itemName,
     required this.quantity,
@@ -169,25 +234,24 @@ class OrderItem {
   });
 
   factory OrderItem.fromJson(Map<String, dynamic> json) {
-    double parseDouble(dynamic value, [double defaultValue = 0.0]) {
-      if (value == null) return defaultValue;
-      if (value is num) return value.toDouble();
-      return double.tryParse(value.toString()) ?? defaultValue;
-    }
-
-    final menuItem = json['menuItem'] as Map<String, dynamic>?;
-    final product = json['product'] as Map<String, dynamic>?;
-    final itemData = menuItem ?? product ?? {};
-
+    final source = json['menuItem'] ?? json['product'];
     return OrderItem(
-      id: json['id']?.toString() ?? '',
-      itemName: itemData['name'] as String? ?? 'صنف',
-      quantity: json['quantity'] is int ? json['quantity'] : (int.tryParse(json['quantity']?.toString() ?? '1') ?? 1),
-      price: parseDouble(json['price']),
-      size: json['size'] as String?,
-      notes: json['notes'] as String?,
+      id: _text(json['id']) ?? '',
+      itemName: _text(source is Map ? source['name'] : null) ?? 'صنف',
+      quantity: _double(json['quantity'], 1).round(),
+      price: _double(json['price']),
+      size: _text(json['size']),
+      notes: _text(json['notes']),
     );
   }
+}
+
+class RecentDelivery {
+  final String orderNumber;
+  final double fee;
+  final String createdAt;
+
+  const RecentDelivery(this.orderNumber, this.fee, this.createdAt);
 }
 
 class DriverStats {
@@ -195,32 +259,37 @@ class DriverStats {
   final int completedOrders;
   final double todayEarnings;
   final double totalEarnings;
-  final double rating;
-  final bool isOnline;
+  final double averageEarnings;
 
-  DriverStats({
+  /// `null` لسائقٍ لم يُقيَّم بعد. الصفر كان يُعرض «0★» كأنه تقييمٌ سيّئ.
+  final double? rating;
+  final List<RecentDelivery> recent;
+
+  const DriverStats({
     this.todayOrders = 0,
     this.completedOrders = 0,
     this.todayEarnings = 0,
     this.totalEarnings = 0,
-    this.rating = 5.0,
-    this.isOnline = false,
+    this.averageEarnings = 0,
+    this.rating,
+    this.recent = const [],
   });
 
   factory DriverStats.fromJson(Map<String, dynamic> json) {
-    double parseDouble(dynamic value, [double defaultValue = 0.0]) {
-      if (value == null) return defaultValue;
-      if (value is num) return value.toDouble();
-      return double.tryParse(value.toString()) ?? defaultValue;
-    }
-
+    final rating = _double(json['rating']);
+    final summary = json['summary'] is Map ? json['summary'] as Map : const {};
     return DriverStats(
-      todayOrders: json['todayOrders'] is int ? json['todayOrders'] : (int.tryParse(json['todayOrders']?.toString() ?? '0') ?? 0),
-      completedOrders: json['completedOrders'] is int ? json['completedOrders'] : (int.tryParse(json['completedOrders']?.toString() ?? '0') ?? 0),
-      todayEarnings: parseDouble(json['todayEarnings']),
-      totalEarnings: parseDouble(json['totalEarnings'] ?? json['earnings'] ?? 0),
-      rating: parseDouble(json['rating'], 5.0),
-      isOnline: json['isOnline'] is bool ? json['isOnline'] : (json['isOnline']?.toString() == 'true'),
+      todayOrders: _double(json['todayOrders']).round(),
+      completedOrders: _double(json['completedOrders']).round(),
+      todayEarnings: _double(json['todayEarnings']),
+      totalEarnings: _double(json['totalEarnings']),
+      averageEarnings: _double(summary['averageEarnings']),
+      rating: rating > 0 ? rating : null,
+      recent: [
+        for (final row in json['recentDeliveries'] is List ? json['recentDeliveries'] as List : const [])
+          if (row is Map)
+            RecentDelivery('${row['orderNumber'] ?? ''}', _double(row['deliveryFee']), '${row['createdAt'] ?? ''}'),
+      ],
     );
   }
 }

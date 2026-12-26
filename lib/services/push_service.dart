@@ -1,10 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:dio/dio.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+
+import '../core/api_client.dart';
 
 /// إشعارات خارج التطبيق.
 ///
@@ -34,15 +36,29 @@ class PushService {
 
   static bool _initialized = false;
 
-  /// يُستدعى حين يفتح السائق التطبيق من إشعار.
-  ///
-  /// بدونه يفتح الإشعار التطبيق على آخر شاشة كان عليها بقائمة قديمة —
-  /// فيقرأ «طلب جديد» ولا يجده. الشاشة تسجّل هنا ما تفعله عند الفتح.
-  static void Function(Map<String, dynamic> data)? onOpened;
+  static void Function(Map<String, dynamic> data)? _onOpened;
+
+  /// إشعارٌ أقلع التطبيق قبل أن تُبنى الشاشة التي تعرف كيف تفتحه
+  static Map<String, dynamic>? _pendingOpen;
+
+  /// ما تفعله الشاشة حين يفتح السائق التطبيق من إشعار
+  static set onOpened(void Function(Map<String, dynamic> data)? handler) {
+    _onOpened = handler;
+    final pending = _pendingOpen;
+    if (handler != null && pending != null) {
+      _pendingOpen = null;
+      _handleOpen(pending);
+    }
+  }
 
   static void _handleOpen(Map<String, dynamic> data) {
+    final handler = _onOpened;
+    if (handler == null) {
+      _pendingOpen = data;
+      return;
+    }
     try {
-      onOpened?.call(data);
+      handler(data);
     } catch (e) {
       debugPrint('onOpened handler failed: $e');
     }
@@ -50,7 +66,8 @@ class PushService {
 
   /// يُستدعى قبل `runApp`
   static Future<void> init() async {
-    if (_initialized) return;
+    // نسخة الويب للمعاينة فقط، ولا إعداد Firebase لها
+    if (_initialized || kIsWeb) return;
     try {
       await Firebase.initializeApp();
 
@@ -134,37 +151,48 @@ class PushService {
     );
   }
 
-  /// الرمز الحالي — يُسجَّل عند كل إقلاع لا مرّةً واحدة.
-  ///
-  /// يتغيّر مع إعادة التثبيت ومسح البيانات والتدوير الدوري من Firebase.
+  static StreamSubscription<String>? _tokenRefresh;
+
+  /// يُسجَّل عند كل دخول: الرمز يتغيّر مع إعادة التثبيت والتدوير الدوري،
   /// ورمزٌ ميّت عند الخادم يعني إشعاراً يصمت بلا أن يلاحظ أحد.
-  static Future<void> registerToken(Dio dio) async {
+  static Future<void> registerToken(ApiClient api) async {
+    if (!_initialized) return;
     try {
       final token = await FirebaseMessaging.instance.getToken();
-      if (token == null) return;
-      await dio.post('/delivery/driver/fcm-token', data: {'fcmToken': token});
-      debugPrint('FCM token registered');
-
-      FirebaseMessaging.instance.onTokenRefresh.listen((fresh) async {
+      if (token != null) await api.post('/delivery/driver/fcm-token', data: {'fcmToken': token});
+      // مستمعٌ واحد: كان كل دخولٍ يضيف آخر، فيُسجَّل الرمز مرّاتٍ وبجلسةٍ قديمة
+      await _tokenRefresh?.cancel();
+      _tokenRefresh = FirebaseMessaging.instance.onTokenRefresh.listen((fresh) async {
         try {
-          await dio.post('/delivery/driver/fcm-token', data: {'fcmToken': fresh});
+          await api.post('/delivery/driver/fcm-token', data: {'fcmToken': fresh});
         } catch (e) {
-          debugPrint('FCM refresh register failed: $e');
+          debugPrint('FCM refresh failed: $e');
         }
       });
     } catch (e) {
-      debugPrint('registerToken failed: $e');
+      debugPrint('registerToken failed: ${e.runtimeType}');
     }
   }
 
-  /// إبطال الرمز عند الخروج: هاتفٌ سلّمه السائق لغيره لا تصله إشعارات طلبات
-  static Future<void> unregisterToken(Dio dio) async {
+  /// هاتفٌ سلّمه السائق لغيره لا تصله إشعارات طلباته
+  static Future<void> unregisterToken(ApiClient api) async {
+    await _tokenRefresh?.cancel();
+    _tokenRefresh = null;
+    if (!_initialized) return;
     try {
-      await dio.post('/delivery/driver/fcm-token', data: {'fcmToken': null});
+      if (api.isAuthenticated) await api.post('/delivery/driver/fcm-token', data: {'fcmToken': null});
       await FirebaseMessaging.instance.deleteToken();
     } catch (e) {
-      debugPrint('unregisterToken failed: $e');
+      debugPrint('unregisterToken failed: ${e.runtimeType}');
     }
+  }
+
+  /// `null` حين لا يمكن معرفته (بلا Firebase)
+  static Future<bool?> notificationsAllowed() async {
+    if (!_initialized) return null;
+    final settings = await FirebaseMessaging.instance.getNotificationSettings();
+    return settings.authorizationStatus == AuthorizationStatus.authorized ||
+        settings.authorizationStatus == AuthorizationStatus.provisional;
   }
 }
 

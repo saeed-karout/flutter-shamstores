@@ -1,7 +1,8 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
-/// إشعارٌ في صندوق الوارد
+import '../core/api_client.dart';
+import '../core/paged_list.dart';
+
 class InboxMessage {
   final String id;
   final String type;
@@ -28,115 +29,83 @@ class InboxMessage {
         createdAt: json['createdAt']?.toString(),
       );
 
-  /// بثٌّ إداري — تعليماتُ نوبة أو إعلانُ صيانة، لا حدثَ طلب
+  /// رسالة من الإدارة لا حدثَ طلب
   bool get isBroadcast => type == 'admin_broadcast';
 
-  InboxMessage copyWith({bool? isRead}) => InboxMessage(
-        id: id,
-        type: type,
-        title: title,
-        message: message,
-        isRead: isRead ?? this.isRead,
-        createdAt: createdAt,
-      );
+  InboxMessage asRead() => InboxMessage(
+      id: id, type: type, title: title, message: message, isRead: true, createdAt: createdAt);
 }
 
-/// صندوق وارد السائق.
-///
-/// **لماذا لا يكفي إشعار الهاتف:** الإشعار يُمسح بمسحة إصبع ولا يعود. ورسالةٌ
-/// من الإدارة — تعليماتُ نوبة، عنوانُ مستودع، رقمُ طوارئ — تُقرأ مرّةً
-/// وتُنسى. وسائقٌ لم يفتح التطبيق بعد التحديث لا رمز إشعارات له أصلاً، فلا
-/// يصله شيء إطلاقاً ما لم يكن ثمّة مكانٌ ينتظره فيه ما فاته.
+/// صندوق وارد السائق — ما يبقى بعد أن يُمسح إشعار الهاتف.
 class InboxService extends ChangeNotifier {
-  final Dio _dio;
+  final ApiClient api;
 
-  InboxService(this._dio);
+  InboxService(this.api);
 
-  List<InboxMessage> _messages = [];
   int _unread = 0;
-  bool _loading = false;
-  String? _error;
-
-  List<InboxMessage> get messages => _messages;
   int get unread => _unread;
-  bool get loading => _loading;
-  String? get error => _error;
 
-  Future<void> fetch({bool silent = false}) async {
-    if (!silent) {
-      _loading = true;
-      _error = null;
-      notifyListeners();
-    }
-    try {
-      final res = await _dio.get('/notifications', queryParameters: {'limit': 50});
-      final data = res.data?['data'];
-      final list = (data?['items'] ?? data?['notifications']) as List?;
+  late final PagedList<InboxMessage> messages = PagedList(fetch: _fetch, idOf: (m) => m.id);
 
-      _messages = (list ?? [])
-          .whereType<Map>()
-          .map((e) => InboxMessage.fromJson(Map<String, dynamic>.from(e)))
-          .toList();
-
-      // العدّاد من الخادم لا من طول القائمة: القائمة مرقّمة وقد تُقصّ
-      _unread = (data?['unreadCount'] as num?)?.toInt() ??
-          _messages.where((m) => !m.isRead).length;
-      _error = null;
-    } on DioException catch (e) {
-      _error = (e.response?.data as Map?)?['error'] as String? ?? 'تعذّر تحميل الإشعارات';
-      debugPrint('inbox fetch failed: ' + e.toString());
-    } catch (e) {
-      _error = 'تعذّر تحميل الإشعارات';
-      debugPrint('inbox fetch failed: ' + e.toString());
-    } finally {
-      _loading = false;
-      notifyListeners();
-    }
+  Future<PageResult<InboxMessage>> _fetch(Object? cursor) async {
+    final data = (await api.get('/notifications', query: {
+      'limit': 20,
+      if (cursor != null) 'cursor': cursor,
+    }))['data'] as Map;
+    _setUnread((data['unreadCount'] as num?)?.toInt());
+    return PageResult([
+      for (final row in data['items'] as List? ?? const [])
+        if (row is Map) InboxMessage.fromJson(Map<String, dynamic>.from(row)),
+    ], next: data['nextCursor'] as String?);
   }
 
-  /// عدّاد وحده — نداء خفيف للجرس، يُستدعى مع كل تحديث للطلبات
+  void _setUnread(int? count) {
+    if (count == null || count == _unread) return;
+    _unread = count;
+    notifyListeners();
+  }
+
   Future<void> refreshUnread() async {
     try {
-      final res = await _dio.get('/notifications/unread-count');
-      final count = (res.data?['data']?['unreadCount'] as num?)?.toInt();
-      if (count != null && count != _unread) {
-        _unread = count;
-        notifyListeners();
-      }
+      final data = (await api.get('/notifications/unread-count'))['data'] as Map;
+      _setUnread((data['unreadCount'] as num?)?.toInt());
     } catch (e) {
-      debugPrint('unread count failed: ' + e.toString());
+      debugPrint('unread count failed: $e');
     }
   }
 
-  /// التعليم متفائل: الواجهة تتغيّر فوراً وتُصحَّح إن فشل الخادم — نقرةٌ
-  /// تنتظر الشبكة تُقرأ تطبيقاً بطيئاً
-  Future<void> markRead(String id) async {
-    final index = _messages.indexWhere((m) => m.id == id);
-    if (index == -1 || _messages[index].isRead) return;
-
-    _messages[index] = _messages[index].copyWith(isRead: true);
-    if (_unread > 0) _unread -= 1;
-    notifyListeners();
-
+  /// متفائل: الواجهة تتغيّر فوراً ويُصحَّح العدّاد إن فشل الخادم
+  Future<void> markRead(InboxMessage message) async {
+    if (messages.find(message.id)?.isRead ?? true) return;
+    messages.replaceWhere((m) => m.id == message.id, (m) => m.asRead());
+    _setUnread(_unread > 0 ? _unread - 1 : 0);
     try {
-      await _dio.patch('/notifications/' + id + '/read');
-    } catch (e) {
-      debugPrint('markRead failed: ' + e.toString());
+      await api.patch('/notifications/${message.id}/read');
+    } catch (_) {
       await refreshUnread();
     }
   }
 
   Future<void> markAllRead() async {
     if (_unread == 0) return;
-    _messages = _messages.map((m) => m.copyWith(isRead: true)).toList();
-    _unread = 0;
-    notifyListeners();
-
+    messages.replaceWhere((m) => !m.isRead, (m) => m.asRead());
+    _setUnread(0);
     try {
-      await _dio.patch('/notifications/read-all');
-    } catch (e) {
-      debugPrint('markAllRead failed: ' + e.toString());
+      await api.patch('/notifications/read-all');
+    } catch (_) {
       await refreshUnread();
     }
+  }
+
+  void reset() {
+    _unread = 0;
+    messages.clear();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    messages.dispose();
+    super.dispose();
   }
 }

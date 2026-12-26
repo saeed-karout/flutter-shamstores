@@ -1,6 +1,6 @@
 name: sham_delivery
 description: Sham Stores - Driver Delivery App
-version: 2.0.0+1
+version: 3.0.0+2
 publish_to: none
 
 environment:
@@ -26,19 +26,36 @@ dependencies:
   font_awesome_flutter: ^10.7.0
   audioplayers: ^6.0.0
   image_picker: ^1.1.2
-  flutter_map: ^8.3.2
   latlong2: ^0.10.1
   firebase_core: ^4.14.0
   firebase_messaging: ^16.6.0
   flutter_local_notifications: ^22.3.0
+  maplibre_gl: ^0.27.1
+  path_provider: ^2.1.6
+  pointer_interceptor: ^0.10.1+3
+  characters: ^1.4.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^3.0.1
+  geolocator_platform_interface: ^4.4.1
+  plugin_platform_interface: ^2.1.8
 
 flutter:
   uses-material-design: true
   assets:
     - assets/images/
     - assets/sounds/
+    - assets/map/
+  fonts:
+    - family: Cairo
+      fonts:
+        - asset: assets/fonts/Cairo-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Cairo-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Cairo-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Cairo-Black.ttf
+          weight: 900

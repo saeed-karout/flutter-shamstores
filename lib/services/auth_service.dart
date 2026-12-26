@@ -1,8 +1,9 @@
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
-import 'package:dio/dio.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import '../utils/constants.dart';
+
+import '../core/api_client.dart';
+import '../core/session_store.dart';
 
 class AuthUser {
   final String id;
@@ -10,182 +11,128 @@ class AuthUser {
   final String email;
   final String phone;
   final String role;
-  final String? restaurantId;
-  final String? storeId;
 
-  AuthUser({
+  const AuthUser({
     required this.id,
     required this.name,
     required this.email,
     required this.phone,
     required this.role,
-    this.restaurantId,
-    this.storeId,
   });
 
-  factory AuthUser.fromJson(Map<String, dynamic> json) {
-    return AuthUser(
-      id: json['id'] as String,
-      name: json['name'] as String? ?? '',
-      email: json['email'] as String? ?? '',
-      phone: json['phone'] as String? ?? '',
-      role: json['role'] as String? ?? '',
-      restaurantId: json['restaurantId'] as String?,
-      storeId: json['storeId'] as String?,
-    );
-  }
+  factory AuthUser.fromJson(Map<String, dynamic> json) => AuthUser(
+        id: json['id'].toString(),
+        name: json['name'] as String? ?? '',
+        email: json['email'] as String? ?? '',
+        phone: json['phone'] as String? ?? '',
+        role: json['role'] as String? ?? '',
+      );
 }
 
 class AuthService extends ChangeNotifier {
-  static const _tokenKey = 'driver_token';
-  static const _userKey = 'driver_user';
+  final ApiClient api;
+  final SessionStore store;
 
-  String? _token;
-  AuthUser? _user;
-  bool _isLoading = false;
-  String? _error;
-
-  String? get token => _token;
-  AuthUser? get user => _user;
-  bool get isLoading => _isLoading;
-  String? get error => _error;
-  bool get isAuthenticated => _token != null && _user != null;
-
-  late final Dio _dio;
-
-  AuthService() {
-    _dio = Dio(BaseOptions(
-      baseUrl: AppConfig.baseUrl,
-      connectTimeout: AppConfig.connectTimeout,
-      receiveTimeout: AppConfig.receiveTimeout,
-      headers: {'Content-Type': 'application/json'},
-    ));
-    _loadStoredSession();
+  AuthService(this.api, [this.store = const SessionStore()]) {
+    api.onUnauthorized = _expire;
   }
 
-  Future<void> _loadStoredSession() async {
-    _isLoading = true;
-    notifyListeners();
+  AuthUser? _user;
+  bool _busy = false;
+  String? _error;
+
+  /// الجلسة انتهت من جهة الخادم لا بطلب السائق — تُقال له في شاشة الدخول
+  bool sessionExpired = false;
+
+  AuthUser? get user => _user;
+  bool get isLoading => _busy;
+  String? get error => _error;
+  bool get isAuthenticated => api.isAuthenticated && _user != null;
+
+  /// يستعيد الجلسة المحفوظة. ينتهي بسرعة: التحقّق من الخادم يجري بعده في
+  /// الخلفية، فلا ينتظر سائقٌ بشبكةٍ ضعيفة ليرى طلبه الحالي.
+  Future<void> restore() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      _token = prefs.getString(_tokenKey);
-      final userJson = prefs.getString(_userKey);
-
-      if (_token != null && userJson != null) {
-        try {
-          final userData = jsonDecode(userJson) as Map<String, dynamic>;
-          _user = AuthUser.fromJson(userData);
-        } catch (e) {
-          debugPrint('Error decoding stored user: $e');
-        }
-
-        // Verify token and refresh user data from server
-        try {
-          final res = await _dio.get(
-            '/auth/me',
-            options: Options(headers: {'Authorization': 'Bearer $_token'}),
-          );
-          if (res.data['success'] == true) {
-            final freshUserData = (res.data['data'] ?? res.data['user']) as Map<String, dynamic>;
-            _user = AuthUser.fromJson(freshUserData);
-            await prefs.setString(_userKey, jsonEncode(freshUserData));
-          } else if (_user == null) {
-            // Only clear if we don't even have cached data
-            await _clearSession();
-          }
-        } catch (_) {
-          // If offline, keep the cached session
-          if (_user == null) await _clearSession();
-        }
-      }
-    } catch (e) {
-      debugPrint('Error loading session: $e');
-    } finally {
-      _isLoading = false;
+      final saved = await store.read();
+      if (saved.token == null || saved.user == null) return;
+      _user = AuthUser.fromJson(jsonDecode(saved.user!) as Map<String, dynamic>);
+      api.token = saved.token;
       notifyListeners();
+    } catch (e) {
+      debugPrint('restore failed: ${e.runtimeType}');
+      await store.clear();
+    }
+  }
+
+  /// 401 هنا ينهي الجلسة عبر [ApiClient.onUnauthorized]؛ وانقطاع الشبكة
+  /// يُبقيها
+  Future<void> verify() async {
+    try {
+      final res = await api.get('/auth/me');
+      final data = Map<String, dynamic>.from((res['data'] ?? res['user']) as Map);
+      final fresh = AuthUser.fromJson(data);
+      if (fresh.role != 'delivery_driver') return _expire();
+      _user = fresh;
+      await store.saveUser(jsonEncode(data));
+      notifyListeners();
+    } catch (e) {
+      debugPrint('verify skipped: ${e.runtimeType}');
     }
   }
 
   Future<bool> login(String email, String password) async {
-    _isLoading = true;
+    if (_busy) return false;
+    _busy = true;
     _error = null;
+    sessionExpired = false;
     notifyListeners();
-
     try {
-      final res = await _dio.post('/auth/login', data: {
-        'email': email.trim(),
-        'password': password,
-      });
-
-      final responseBody = res.data;
-      if (responseBody['success'] == true || responseBody['token'] != null) {
-        // Handle nested structure from your API: { success: true, data: { token: "...", user: { ... } } }
-        final nestedData = responseBody['data'] as Map<String, dynamic>?;
-
-        final token = (responseBody['token'] ?? nestedData?['token']) as String?;
-        final userData = (responseBody['user'] ?? nestedData?['user']) as Map<String, dynamic>?;
-
-        if (token == null || userData == null) {
-          debugPrint('Login parsing failed. Response: $responseBody');
-          _error = 'بيانات غير صحيحة من الخادم';
-          return false;
-        }
-
-        final user = AuthUser.fromJson(userData);
-        if (user.role != 'delivery_driver') {
-          _error = 'هذا التطبيق خاص بمندوبي التوصيل فقط';
-          return false;
-        }
-
-        _token = token;
-        _user = user;
-
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_tokenKey, token);
-        await prefs.setString(_userKey, jsonEncode(userData));
-
-        notifyListeners();
-        return true;
-      } else {
-        _error = responseBody['error'] as String? ?? 'فشل تسجيل الدخول';
+      final res = await api.post('/auth/login', data: {'email': email.trim(), 'password': password});
+      final data = res['data'] is Map ? res['data'] as Map : res;
+      final token = data['token'] ?? res['token'];
+      final raw = data['user'] ?? res['user'];
+      if (token is! String || raw is! Map) {
+        _error = 'ردّ غير متوقّع من الخادم. حاول بعد قليل';
         return false;
       }
-    } on DioException catch (e) {
-      if (e.response?.data != null) {
-        _error = (e.response!.data as Map)['error'] as String? ?? 'خطأ في الشبكة';
-      } else {
-        _error = 'تعذر الاتصال بالخادم. تحقق من الإنترنت';
+      final json = Map<String, dynamic>.from(raw);
+      final user = AuthUser.fromJson(json);
+      if (user.role != 'delivery_driver') {
+        _error = 'هذا الحساب ليس حساب مندوب توصيل';
+        return false;
       }
-      return false;
+      await store.save(token: token, user: jsonEncode(json));
+      api.token = token;
+      _user = user;
+      return true;
     } catch (e) {
-      _error = 'حدث خطأ غير متوقع';
+      _error = ApiFailure.from(e, fallback: 'تعذّر تسجيل الدخول').message;
       return false;
     } finally {
-      _isLoading = false;
+      _busy = false;
       notifyListeners();
     }
   }
 
   Future<void> logout() async {
     try {
-      if (_token != null) {
-        await _dio.post(
-          '/auth/logout',
-          options: Options(headers: {'Authorization': 'Bearer $_token'}),
-        );
-      }
-    } catch (_) {}
-    await _clearSession();
+      if (api.isAuthenticated) await api.post('/auth/logout').timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // الخروج محلّي أولاً: انقطاع الشبكة لا يحبس السائق في حسابه
+    }
+    await _clear();
   }
 
-  Future<void> _clearSession() async {
-    _token = null;
+  void _expire() {
+    if (_user == null) return;
+    sessionExpired = true;
+    _clear();
+  }
+
+  Future<void> _clear() async {
+    api.token = null;
     _user = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_tokenKey);
-    await prefs.remove(_userKey);
     notifyListeners();
+    await store.clear();
   }
-
-  String? get authHeader => _token != null ? 'Bearer $_token' : null;
 }

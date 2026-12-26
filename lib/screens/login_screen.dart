@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+
 import '../services/auth_service.dart';
 import '../utils/constants.dart';
+import '../widgets/ui.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -11,239 +14,131 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _emailCtrl = TextEditingController();
-  final _passwordCtrl = TextEditingController();
-  bool _obscurePassword = true;
+  final _form = GlobalKey<FormState>();
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _hidden = true;
 
   @override
   void dispose() {
-    _emailCtrl.dispose();
-    _passwordCtrl.dispose();
+    _email.dispose();
+    _password.dispose();
     super.dispose();
   }
 
-  Future<void> _login() async {
-    if (!_formKey.currentState!.validate()) return;
-    final authService = context.read<AuthService>();
-    final success = await authService.login(
-      _emailCtrl.text.trim(),
-      _passwordCtrl.text,
-    );
-    if (success && mounted) {
-      Navigator.pushReplacementNamed(context, AppRoutes.home);
-    } else if (mounted && authService.error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(authService.error!),
-          backgroundColor: AppColors.error,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-      );
+  Future<void> _submit() async {
+    if (!_form.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
+    if (await context.read<AuthService>().login(_email.text, _password.text)) {
+      TextInput.finishAutofillContext();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final authService = context.watch<AuthService>();
+    final auth = context.watch<AuthService>();
+    final text = Theme.of(context).textTheme;
+    final notice = auth.error ?? (auth.sessionExpired ? 'انتهت جلستك. سجّل دخولك لتكمل' : null);
 
-    return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [AppColors.dark, AppColors.primary],
-            stops: [0.0, 0.5],
-          ),
-        ),
-        child: SafeArea(
-          child: Column(
-            children: [
-              // Header
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
-                child: Column(
-                  children: [
-                    Container(
-                      width: 72,
-                      height: 72,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(18),
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppColors.accent.withOpacity(0.35),
-                            blurRadius: 20,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(18),
-                        child: Image.asset(
-                          'assets/images/logo.png',
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'SHAM STORES',
-                      style: TextStyle(
-                        fontFamily: 'Cairo',
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.accent,
-                        letterSpacing: 1.5,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'بوابة مندوب التوصيل',
-                      style: TextStyle(
-                        fontFamily: 'Cairo',
-                        fontSize: 13,
-                        color: AppColors.textLight,
-                        fontWeight: FontWeight.w400,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // Form card
-              Expanded(
-                child: Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).cardColor,
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: AppColors.ink,
+        body: SafeArea(
+          bottom: false,
+          child: Column(children: [
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Row(children: [
+                  Expanded(
+                    child: Text('طلبك التالي\nأقرب مما تظن',
+                        style: text.displaySmall?.copyWith(color: AppColors.go, fontSize: 31)),
                   ),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(28),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: Image.asset('assets/images/logo.png', width: 72, height: 72, filterQuality: FilterQuality.medium, excludeFromSemantics: true),
+                  ),
+                ]),
+              ),
+            ),
+            Flexible(
+              flex: 3,
+              child: Container(
+                width: double.infinity,
+                height: double.infinity,
+                decoration: const BoxDecoration(
+                    color: AppColors.paper, borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(24, 30, 24, 24 + MediaQuery.paddingOf(context).bottom),
+                  child: AutofillGroup(
                     child: Form(
-                      key: _formKey,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const SizedBox(height: 8),
-                          Text(
-                            'تسجيل الدخول',
-                            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                                  fontSize: 22,
-                                ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'أدخل بيانات حسابك للمتابعة',
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                  fontSize: 13,
-                                ),
-                          ),
-                          const SizedBox(height: 28),
-
-                          // Email field
-                          TextFormField(
-                            controller: _emailCtrl,
-                            keyboardType: TextInputType.emailAddress,
-                            textDirection: TextDirection.ltr,
-                            decoration: const InputDecoration(
-                              labelText: 'البريد الإلكتروني',
-                              hintText: 'example@email.com',
-                              prefixIcon: Icon(Icons.email_outlined, color: AppColors.secondary),
-                            ),
-                            validator: (v) {
-                              if (v == null || v.isEmpty) return 'يرجى إدخال البريد الإلكتروني';
-                              if (!v.contains('@')) return 'بريد إلكتروني غير صحيح';
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 16),
-
-                          // Password field
-                          TextFormField(
-                            controller: _passwordCtrl,
-                            obscureText: _obscurePassword,
-                            textDirection: TextDirection.ltr,
-                            decoration: InputDecoration(
-                              labelText: 'كلمة المرور',
-                              hintText: '••••••••',
-                              prefixIcon: const Icon(Icons.lock_outlined, color: AppColors.secondary),
-                              suffixIcon: IconButton(
-                                icon: Icon(
-                                  _obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                                  color: AppColors.muted,
-                                ),
-                                onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                              ),
-                            ),
-                            validator: (v) {
-                              if (v == null || v.isEmpty) return 'يرجى إدخال كلمة المرور';
-                              if (v.length < 6) return 'كلمة المرور قصيرة جداً';
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 32),
-
-                          // Login button
-                          ElevatedButton(
-                            onPressed: authService.isLoading ? null : _login,
-                            child: authService.isLoading
-                                ? const SizedBox(
-                                    height: 20,
-                                    width: 20,
-                                    child: CircularProgressIndicator(
-                                      color: AppColors.dark,
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(Icons.login, size: 18),
-                                      SizedBox(width: 8),
-                                      Text('تسجيل الدخول'),
-                                    ],
-                                  ),
-                          ),
-                          const SizedBox(height: 24),
-
-                          // Info note
-                          Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: AppColors.primary.withOpacity(0.06),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: AppColors.primary.withOpacity(0.15),
-                              ),
-                            ),
-                            child: const Row(
-                              children: [
-                                Icon(Icons.info_outline, color: AppColors.secondary, size: 18),
-                                SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    'هذا التطبيق مخصص لمندوبي التوصيل المسجلين في شام ستور',
-                                    style: TextStyle(
-                                      fontFamily: 'Cairo',
-                                      fontSize: 12,
-                                      color: AppColors.secondary,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                      key: _form,
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        Text('دخول السائق', style: text.headlineSmall),
+                        const SizedBox(height: 18),
+                        if (notice != null) ...[
+                          Semantics(
+                            liveRegion: true,
+                            child: Panel(
+                              color: const Color(0xFFFDEEEE),
+                              borderColor: AppColors.error.withValues(alpha: 0.35),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              child: Row(children: [
+                                const Icon(Icons.error_outline_rounded, color: AppColors.error, size: 21),
+                                const SizedBox(width: 10),
+                                Expanded(child: Text(notice, style: const TextStyle(fontWeight: FontWeight.w600))),
+                              ]),
                             ),
                           ),
+                          const SizedBox(height: 14),
                         ],
-                      ),
+                        TextFormField(
+                          controller: _email,
+                          enabled: !auth.isLoading,
+                          keyboardType: TextInputType.emailAddress,
+                          textInputAction: TextInputAction.next,
+                          autofillHints: const [AutofillHints.username, AutofillHints.email],
+                          autocorrect: false,
+                          textDirection: TextDirection.ltr,
+                          decoration: const InputDecoration(
+                              labelText: 'البريد الإلكتروني', prefixIcon: Icon(Icons.alternate_email_rounded)),
+                          validator: (v) => RegExp(r'^\S+@\S+\.\S+$').hasMatch(v?.trim() ?? '')
+                              ? null
+                              : 'اكتب بريدك كاملاً، مثل name@example.com',
+                        ),
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: _password,
+                          enabled: !auth.isLoading,
+                          obscureText: _hidden,
+                          textInputAction: TextInputAction.done,
+                          autofillHints: const [AutofillHints.password],
+                          textDirection: TextDirection.ltr,
+                          onFieldSubmitted: (_) => _submit(),
+                          decoration: InputDecoration(
+                            labelText: 'كلمة المرور',
+                            prefixIcon: const Icon(Icons.lock_outline_rounded),
+                            suffixIcon: IconButton(
+                              tooltip: _hidden ? 'أظهر كلمة المرور' : 'أخفِ كلمة المرور',
+                              icon: Icon(_hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                              onPressed: () => setState(() => _hidden = !_hidden),
+                            ),
+                          ),
+                          validator: (v) => (v ?? '').isEmpty ? 'اكتب كلمة المرور' : null,
+                        ),
+                        const SizedBox(height: 22),
+                        BusyButton(label: 'ادخل', busy: auth.isLoading, onPressed: _submit),
+                        const SizedBox(height: 16),
+                        Text('لا حساب لك أو نسيت كلمة المرور؟ يضيفك المحل ويعيد ضبطها من لوحته.',
+                            textAlign: TextAlign.center, style: text.bodySmall),
+                      ]),
                     ),
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ]),
         ),
       ),
     );
