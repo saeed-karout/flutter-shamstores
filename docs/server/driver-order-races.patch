@@ -1,0 +1,177 @@
+--- a/backend/src/controllers/deliveryController.ts
++++ b/backend/src/controllers/deliveryController.ts
+@@ -1,5 +1,6 @@
+ // backend/src/controllers/deliveryController.ts
+ 
++import { withDeadlockRetry } from '../services/orderPlacement.service';
+ import { Response } from 'express';
+ import { AuthRequest } from '../types';
+ import prisma from '../services/prisma';
+@@ -101,6 +102,16 @@
+       }
+     });
+ 
++    // إعادةُ قبولٍ نجح وضاع ردُّه في الشبكة: الطلب له فعلاً، فيُردّ نجاح
++    if (activeOrder?.id === orderId) {
++      res.json({
++        success: true,
++        message: 'الطلب لك بالفعل',
++        data: { status: 'delivering', alreadyAccepted: true }
++      });
++      return;
++    }
++
+     if (activeOrder) {
+       res.status(400).json({
+         success: false,
+@@ -134,6 +145,18 @@
+     });
+ 
+     if (!order) {
++      // قد يكون نداءٌ متزامن للسائق نفسه سبق هذا بلحظة ففاز بالطلب
++      const mine = await prisma.order.count({
++        where: { id: orderId, assignedDriverId: driverId, status: 'delivering' }
++      });
++      if (mine > 0) {
++        res.json({
++          success: true,
++          message: 'الطلب لك بالفعل',
++          data: { status: 'delivering', alreadyAccepted: true }
++        });
++        return;
++      }
+       res.status(404).json({
+         success: false,
+         error: 'الطلب غير موجود أو غير متاح'
+@@ -144,18 +167,50 @@
+     // **المطالبة ذرّية**: `updateMany` بشرطٍ في `where` يجعل قاعدة البيانات
+     // هي من يفصل حين يضغط سائقان في اللحظة نفسها. فحصٌ ثم كتابة كان يترك
+     // نافذةً يفوز فيها الاثنان، ويذهب أحدهما إلى طلبٍ ليس له.
+-    const claimed = await prisma.order.updateMany({
+-      where: {
+-        id: orderId,
+-        status: 'ready',
+-        OR: [{ assignedDriverId: driverId }, { assignedDriverId: null }]
+-      },
+-      data: {
+-        assignedDriverId: driverId,
+-        status: 'delivering',
+-        driverAcceptedAt: new Date()
++    //
++    // وصفُّ السائق يُقفل أولاً: طلبان مختلفان يقبلهما السائق نفسه معاً كانا
++    // يمرّان كلاهما من فحص «طلب نشط» أعلاه قبل أن يُكتب أيٌّ منهما.
++    const claimed = await withDeadlockRetry(() =>
++      prisma.$transaction(async (tx: any) => {
++        await tx.user.update({ where: { id: driverId }, data: { updatedAt: new Date() } });
++        const busy = await tx.order.count({
++          where: { assignedDriverId: driverId, status: 'delivering' }
++        });
++        if (busy > 0) return { count: 0, busy: true };
++        const result = await tx.order.updateMany({
++          where: {
++            id: orderId,
++            status: 'ready',
++            OR: [{ assignedDriverId: driverId }, { assignedDriverId: null }]
++          },
++          data: {
++            assignedDriverId: driverId,
++            status: 'delivering',
++            driverAcceptedAt: new Date()
++          }
++        });
++        return { count: result.count, busy: false };
++      }, { isolationLevel: 'ReadCommitted' })
++    );
++
++    if (claimed.busy) {
++      const mine = await prisma.order.count({
++        where: { id: orderId, assignedDriverId: driverId, status: 'delivering' }
++      });
++      if (mine > 0) {
++        res.json({
++          success: true,
++          message: 'الطلب لك بالفعل',
++          data: { status: 'delivering', alreadyAccepted: true }
++        });
++        return;
+       }
+-    });
++      res.status(400).json({
++        success: false,
++        error: 'لديك طلب قيد التوصيل حالياً. لا يمكنك قبول طلب آخر'
++      });
++      return;
++    }
+ 
+     if (claimed.count === 0) {
+       res.status(409).json({
+@@ -906,23 +961,25 @@
+   try {
+     const { orderId } = req.params;
+     const { status } = req.body;
+-    const driverId = req.user?.id;
+     const userRole = req.user?.role;
+     const isOwner = userRole === 'owner' || userRole === 'super_admin';
+ 
+-    const where: any = { id: orderId };
+-
++    // السائق لا يكتب حالةً حرّة: كان يستطيع التسليم بلا تحصيل وإحياء طلبٍ
++    // ملغى. انتقالاه الوحيدان يمرّان من مساريهما وشروطهما.
+     if (userRole === 'delivery_driver') {
+-      // السائق مقصورٌ على ما أُسنِد إليه
+-      where.assignedDriverId = driverId;
+-    } else {
+-      const scope = ownerBusinessScope(req);
+-      if (scope === null) {
+-        res.status(403).json({ success: false, error: 'لا يوجد مطعم أو متجر مرتبط بحسابك' });
+-        return;
+-      }
+-      Object.assign(where, scope);
++      if (status === 'delivering') return acceptOrder(req, res);
++      if (status === 'delivered') return completeOrder(req, res);
++      res.status(403).json({ success: false, error: 'لا يمكنك نقل الطلب إلى هذه الحالة' });
++      return;
++    }
++
++    const where: any = { id: orderId };
++    const scope = ownerBusinessScope(req);
++    if (scope === null) {
++      res.status(403).json({ success: false, error: 'لا يوجد مطعم أو متجر مرتبط بحسابك' });
++      return;
+     }
++    Object.assign(where, scope);
+ 
+     const order = await prisma.order.findFirst({ where });
+ 
+@@ -1406,10 +1463,28 @@
+       return;
+     }
+ 
+-    await changeOrderStatus(orderId, {
+-      status: 'delivered',
+-      actualDeliveryTime: Math.floor(new Date().getTime() / 60000)
++    // الشرط في الكتابة نفسها: ضغطاتٌ متزامنة تفوز واحدةٌ منها فقط، فلا يصل
++    // الزبون إشعارُ التسليم مرّاتٍ، ولا يُسلَّم طلبٌ أُلغي بين القراءة والكتابة
++    const finished = await prisma.order.updateMany({
++      where: { ...where, status: 'delivering' },
++      data: {
++        status: 'delivered',
++        actualDeliveryTime: Math.floor(new Date().getTime() / 60000)
++      }
+     });
++    if (finished.count === 0) {
++      const now = await prisma.order.findUnique({ where: { id: orderId }, select: { status: true } });
++      if (now?.status === 'delivered') {
++        res.json({
++          success: true,
++          message: 'الطلب مُكتمل بالفعل',
++          data: { status: 'delivered', alreadyCompleted: true }
++        });
++        return;
++      }
++      res.status(409).json({ success: false, error: 'تغيّرت حالة الطلب — حدّث القائمة' });
++      return;
++    }
+ 
+     if (order.createdBy) {
+       const user = await prisma.user.findUnique({ where: { id: order.createdBy } });
