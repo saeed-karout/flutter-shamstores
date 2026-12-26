@@ -1,4 +1,3 @@
-import 'package:characters/characters.dart';
 
 double _double(dynamic value, [double fallback = 0]) {
   if (value is num) return value.toDouble();
@@ -205,10 +204,6 @@ class DeliveryOrder {
   bool get hasPickupPoint => restaurantLat != null && restaurantLng != null;
   bool get hasDropPoint => deliveryLat != null && deliveryLng != null;
 
-  String get customerInitial {
-    final name = customerName ?? '';
-    return name.isEmpty ? '؟' : name.characters.first;
-  }
 
   int get itemCount => items.fold(0, (sum, item) => sum + item.quantity);
 

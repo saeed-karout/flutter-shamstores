@@ -9,6 +9,7 @@ import '../utils/constants.dart';
 class SocketService extends ChangeNotifier {
   io.Socket? _socket;
   bool _connected = false;
+  Timer? _settle;
   final _orders = StreamController<void>.broadcast();
   final _notifications = StreamController<void>.broadcast();
 
@@ -37,6 +38,10 @@ class SocketService extends ChangeNotifier {
     socket.onConnect((_) {
       _setConnected(true);
       _orders.add(null);
+      // الخادم يُدخل السائق غرفته بعد قراءةٍ من قاعدته: ما يُبثّ في تلك
+      // اللحظة لا يصل، فتُراجع القائمة مرّةً بعدها
+      _settle?.cancel();
+      _settle = Timer(const Duration(seconds: 3), () => _orders.add(null));
     });
     socket.onDisconnect((_) => _setConnected(false));
     socket.onConnectError((_) => _setConnected(false));
@@ -58,12 +63,14 @@ class SocketService extends ChangeNotifier {
   void disconnect() {
     final socket = _socket;
     _socket = null;
+    _settle?.cancel();
     socket?.dispose();
     _setConnected(false);
   }
 
   @override
   void dispose() {
+    _settle?.cancel();
     _socket?.dispose();
     _socket = null;
     _orders.close();

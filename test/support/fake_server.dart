@@ -18,6 +18,12 @@ class FakeServer implements HttpClientAdapter {
   final List<Map<String, dynamic>> notifications = [];
   final List<Map<String, dynamic>> tickets = [];
   final Set<String> revoked = {};
+  final Set<String> offDuty = {};
+  final List<Map<String, dynamic>> sosContacts = [];
+  final Map<String, Map<String, dynamic>> profiles = {};
+
+  /// خادمٌ لم يُحدَّث: لا يرسل الحضور ولا يمنع غير المتصل
+  bool legacy = false;
   final List<String> calls = [];
 
   /// كم مرّةً سُجّل أثرٌ حقيقي — لا كم مرّةً نودي
@@ -96,6 +102,7 @@ class FakeServer implements HttpClientAdapter {
     (int, Map<String, dynamic>) ok([Object? data]) => (200, {'success': true, 'data': data ?? {}});
     (int, Map<String, dynamic>) no(int status, String error) => (status, {'success': false, 'error': error});
     final query = options.queryParameters;
+    final online = !offDuty.contains(driver);
 
     if (path == '/auth/login') {
       final data = options.data as Map;
@@ -104,12 +111,16 @@ class FakeServer implements HttpClientAdapter {
     }
     if (path == '/auth/me') return ok(_user(driver!));
     if (path == '/delivery/driver/orders') {
-      return ok([
-        for (final o in orders.values)
+      final mine = orders.values.where((o) => o['assignedDriverId'] == driver);
+      final (status, body) = ok([
+        for (final o in orders.values.where((o) => legacy || online || o['status'] == 'delivering'))
           if (const {'pending', 'preparing', 'ready', 'delivering'}.contains(o['status']) &&
               (o['assignedDriverId'] == driver || (o['assignedDriverId'] == null && o['status'] == 'ready')))
             {...o, 'isAvailable': o['assignedDriverId'] == null},
       ]);
+      if (legacy) return (status, body);
+      final waiting = mine.where((o) => const {'pending', 'preparing', 'ready'}.contains(o['status'])).length;
+      return (status, {...body, 'meta': {'isOnline': online, 'waiting': online ? 0 : waiting}});
     }
     if (path == '/delivery/driver/history') {
       final statuses = (query['status'] as String?)?.split(',');
@@ -127,11 +138,20 @@ class FakeServer implements HttpClientAdapter {
         ],
       });
     }
-    if (path == '/delivery/driver/availability') return ok({'isOnline': false});
+    if (path == '/delivery/driver/availability') return ok({'isOnline': online});
+    if (path == '/delivery/driver/online' || path == '/delivery/driver/offline') {
+      path.endsWith('online') ? offDuty.remove(driver) : offDuty.add(driver!);
+      return ok();
+    }
+    if (path == '/auth/profile') {
+      profiles.putIfAbsent(driver!, () => {}).addAll(Map<String, dynamic>.from(options.data as Map));
+      return ok(_user(driver));
+    }
     if (path == '/delivery/support/tickets') return ok(tickets);
     if (path == '/delivery/support/contact') {
       return ok({
         'contacts': [
+          for (final (i, c) in sosContacts.indexed) {'key': 'support_${i + 1}', ...c},
           {'key': 'store', 'label': 'مطعم الشام', 'hint': 'المحل', 'phone': '0111234567', 'whatsapp': '0933111222'},
         ],
       });
@@ -166,6 +186,7 @@ class FakeServer implements HttpClientAdapter {
         if (orders.values.any((o) => o['assignedDriverId'] == driver && o['status'] == 'delivering')) {
           return no(400, 'لديك طلب قيد التوصيل');
         }
+        if (!online && !legacy) return no(403, 'أنت غير متصل. ابدأ نوبتك أولاً ثم اقبل الطلب');
         if (order['assignedDriverId'] != null && !mine) return no(409, 'سبقك سائق آخر إلى هذا الطلب');
         if (order['status'] != 'ready') return no(400, 'الطلب غير جاهز');
         order
@@ -210,8 +231,9 @@ class FakeServer implements HttpClientAdapter {
     };
   }
 
-  static Map<String, dynamic> _user(String id) =>
-      {'id': id, 'name': 'أحمد الخطيب', 'email': '$id@test.local', 'phone': '0944000000', 'role': 'delivery_driver'};
+  Map<String, dynamic> _user(String id) => {'id': id, 'name': 'أحمد الخطيب', 'email': '$id@test.local', 'phone': '0944000000', 'role': 'delivery_driver',
+        ...?profiles[id],
+      };
 
   @override
   void close({bool force = false}) {}

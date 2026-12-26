@@ -1,17 +1,50 @@
 // التطبيق من الدخول إلى التسليم، كما يستعمله السائق.
 
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sham_delivery/services/auth_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/app.dart';
 import 'support/fake_server.dart';
 
 void main() {
+  test('الصورة تُرفع ثم يُحفظ رابطها، ورفعٌ فشل لا يغيّر شيئاً', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final server = FakeServer();
+    final auth = AuthService(server.client('d1')..token = null);
+    expect(await auth.login('d1@test.local', 'right'), isTrue);
+    server.failBefore = (_, path) => path == '/upload';
+    expect(await auth.updateProfile(name: 'سامر', phone: '', photo: Uint8List(4)), isNotNull);
+    expect((auth.user!.name, auth.user!.avatarUrl, server.count('/auth/profile')), ('أحمد الخطيب', null, 0));
+
+    server.failBefore = null;
+    expect(await auth.updateProfile(name: 'سامر', phone: '', photo: Uint8List(4)), isNull);
+    expect((auth.user!.name, auth.user!.avatarUrl), ('سامر', 'https://img.test/p.jpg'));
+    // تبقى بعد إعادة تشغيل التطبيق
+    final restarted = AuthService(server.client('d1')..token = null);
+    await restarted.restore();
+    expect(restarted.user!.avatarUrl, 'https://img.test/p.jpg');
+
+    expect(await auth.updateProfile(name: 'سامر', phone: '', removePhoto: true), isNull);
+    expect(auth.user!.avatarUrl, isNull);
+  });
+
   testWidgets('من الدخول إلى قبض المبلغ', (tester) async {
-    final server = FakeServer()..addOrder('o');
+    final server = FakeServer()
+      ..addOrder('o')
+      ..offDuty.add('d1');
     final app = await TestApp.start(tester, server);
 
     await app.login();
+    expect(find.text('أنت خارج النوبة'), findsOneWidget);
+    expect(find.text('5,000 ل.س'), findsNothing, reason: 'غير المتصل لا يرى طلباً');
+    await app.tap('ابدأ النوبة');
+    expect(server.offDuty, isEmpty);
     expect(find.text('5,000 ل.س'), findsWidgets);
     expect(find.textContaining('0933000000'), findsNothing, reason: 'رقم الزبون لا يظهر قبل القبول');
 
@@ -41,7 +74,91 @@ void main() {
     expect((server.collections['o'], server.completions['o']), (1, 1));
 
     await app.tap('عُد إلى الطلبات');
+    expect(find.text('لا طلبات الآن'), findsOneWidget);
+    await app.stop();
+  });
+
+  testWidgets('أنهى نوبته: تختفي العروض، ويبقى ما يوصله', (tester) async {
+    final server = FakeServer()
+      ..addOrder('o')
+      ..addOrder('mine', driver: 'd1');
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    expect(find.text('اقبل الطلب'), findsWidgets);
+    await app.tap('متصل، تصلك الطلبات');
+    expect(server.offDuty, {'d1'});
+    expect(find.text('اقبل الطلب'), findsNothing);
+    expect(find.textContaining('طلب معيّن لك بانتظار'), findsOneWidget);
+
+    server.orders['mine']!['status'] = 'delivering';
+    await app.settle(35000);
+    expect(find.text('تابع الرحلة'), findsOneWidget, reason: 'البضاعة في يده');
+    await app.stop();
+  });
+
+  testWidgets('انتهت نوبته من جهازٍ آخر والتفاصيل مفتوحة: يُقال السبب ويعود بزرّ', (tester) async {
+    final server = FakeServer()..addOrder('o');
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    await app.tap('5,000 ل.س');
+    expect(find.text('طلب #N-o'), findsOneWidget);
+    server.offDuty.add('d1');
+    await app.settle(35000);
     expect(find.text('أنت خارج النوبة'), findsOneWidget);
+    await app.tap('ابدأ النوبة');
+    expect(find.text('طلب #N-o'), findsOneWidget);
+    await app.tap('اقبل الطلب');
+    expect(server.orders['o']!['assignedDriverId'], 'd1');
+    await app.stop();
+  });
+
+  testWidgets('«اتصل» يعرض المتجر والعميل في المرحلتين', (tester) async {
+    final server = FakeServer()..addOrder('o', driver: 'd1', status: 'delivering');
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    await app.tap('تابع الرحلة');
+    for (final next in ['اتصل بالمتجر', 'اتصل بالعميل']) {
+      await app.tap('اتصل');
+      final other = next == 'اتصل بالمتجر' ? 'اتصل بالعميل' : 'اتصل بالمتجر';
+      expect(find.textContaining('0111234567'), findsOneWidget);
+      expect(find.textContaining('0933000000'), findsOneWidget);
+      expect(tester.getTopLeft(find.text(next)).dy, lessThan(tester.getTopLeft(find.text(other)).dy),
+          reason: 'من يتّجه إليه الآن أولاً');
+      Navigator.of(tester.element(find.text(next))).pop();
+      await app.settle();
+      if (next == 'اتصل بالمتجر') await app.slide('اسحب: استلمت الطلب');
+    }
+    await app.stop();
+  });
+
+  testWidgets('أرقام SOS من الإدارة تتقدّم، وتبقى حين تنقطع الشبكة', (tester) async {
+    final server = FakeServer()
+      ..sosContacts.add({'label': 'دعم السائقين', 'phone': '0955444333', 'hint': 'على مدار الساعة'});
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    await app.tap('حسابي');
+    server.offline = true;
+    await app.tap('أرقام الدعم والطوارئ');
+    expect(find.textContaining('0955444333'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('دعم السائقين')).dy, lessThan(tester.getTopLeft(find.text('الشرطة')).dy));
+    expect(find.textContaining('آخر أرقام وصلت'), findsOneWidget);
+    await app.stop();
+  });
+
+  testWidgets('السائق يعدّل اسمه وهاتفه', (tester) async {
+    final server = FakeServer();
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    await app.tap('حسابي');
+    await app.tap('عدّل بياناتك وصورتك');
+    await tester.enterText(find.byType(TextFormField).at(1), 'abc');
+    await app.tap('احفظ');
+    expect(server.count('/auth/profile'), 0, reason: 'رقمٌ فاسد لا يُرسل');
+    await tester.enterText(find.byType(TextFormField).at(0), 'سامر الحسن');
+    await tester.enterText(find.byType(TextFormField).at(1), '0955123123');
+    await app.tap('احفظ');
+    expect(server.profiles['d1'], {'name': 'سامر الحسن', 'phone': '0955123123'});
+    expect(find.text('سامر الحسن'), findsOneWidget);
     await app.stop();
   });
 
@@ -140,7 +257,7 @@ void main() {
       await app.tap('أرسل البلاغ');
       expect(server.tickets, hasLength(2));
       await app.tap(find.byType(BackButton));
-      await app.tap('أرقام الطوارئ والمحل');
+      await app.tap('أرقام الدعم والطوارئ');
       expect(find.textContaining('112، '), findsOneWidget);
       Navigator.of(tester.element(find.text('الشرطة'))).pop();
       await app.settle();

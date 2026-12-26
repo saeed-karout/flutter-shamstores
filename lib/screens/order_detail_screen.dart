@@ -2,11 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/order_model.dart';
+import '../services/driver_session.dart';
 import '../services/location_service.dart';
 import '../services/order_service.dart';
 import '../utils/constants.dart';
 import '../utils/formatters.dart';
-import '../utils/launch.dart';
+import '../widgets/call_sheet.dart';
 import '../widgets/order_cards.dart';
 import '../widgets/ui.dart';
 import 'home_screen.dart';
@@ -22,6 +23,8 @@ class OrderDetailScreen extends StatelessWidget {
     final orders = context.watch<OrderService>();
     final order = orders.find(orderId);
     if (order == null) {
+      final session = context.watch<DriverSession>();
+      if (orders.loaded && !session.isOnline) return _offline(context, session);
       return Scaffold(
         appBar: AppBar(),
         body: Center(
@@ -62,27 +65,18 @@ class OrderDetailScreen extends StatelessWidget {
         ),
         if (showCustomer) ...[
           const SizedBox(height: 12),
-          Panel(
-            padding: const EdgeInsetsDirectional.fromSTEB(18, 10, 8, 10),
-            child: Row(children: [
-              CircleAvatar(
-                  backgroundColor: AppColors.go,
-                  foregroundColor: AppColors.ink,
-                  child: Text(order.customerInitial, style: const TextStyle(fontWeight: FontWeight.w700))),
-              const SizedBox(width: 12),
-              Expanded(child: Text(order.customerName ?? 'الزبون', style: text.titleMedium)),
-              if (order.customerPhone != null) ...[
-                IconButton(
-                    tooltip: 'واتساب',
-                    icon: const Icon(Icons.chat_rounded, color: AppColors.success),
-                    onPressed: () => Launch.whatsApp(order.customerPhone!)),
-                IconButton(
-                    tooltip: 'اتصل بالزبون',
-                    icon: const Icon(Icons.call_rounded),
-                    onPressed: () => Launch.call(order.customerPhone!)),
-              ],
-            ]),
-          ),
+          ContactTile(
+              action: 'اتصل بالعميل',
+              name: order.customerName,
+              phone: order.customerPhone,
+              icon: Icons.person_rounded,
+              whatsApp: true),
+          const SizedBox(height: 8),
+          ContactTile(
+              action: 'اتصل بالمتجر',
+              name: order.restaurantName,
+              phone: order.restaurantPhone,
+              icon: Icons.storefront_rounded),
         ],
         if (order.notes != null || order.inspectionAllowed || order.isGift) ...[
           const SizedBox(height: 12),
@@ -143,6 +137,24 @@ class OrderDetailScreen extends StatelessWidget {
       bottomNavigationBar: _action(context, orders, order),
     );
   }
+
+  /// انتهت نوبته والتفاصيل مفتوحة، أو فتحها من إشعار
+  Widget _offline(BuildContext context, DriverSession session) => Scaffold(
+        appBar: AppBar(),
+        body: Center(
+          child: MessageState(
+              icon: Icons.nights_stay_outlined,
+              title: 'أنت خارج النوبة',
+              body: 'ابدأ نوبتك لترى الطلب وتقبله.',
+              action: 'ابدأ النوبة',
+              onAction: session.isSwitching
+                  ? null
+                  : () async {
+                      final error = await session.setOnline(true);
+                      if (error != null && context.mounted) showNotice(context, error, error: true);
+                    }),
+        ),
+      );
 
   Widget _line(BuildContext context, String label, double amount) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),

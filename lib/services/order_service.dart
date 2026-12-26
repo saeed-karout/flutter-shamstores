@@ -19,6 +19,8 @@ enum HistoryFilter { all, delivered, cancelled }
 
 enum EarningsPeriod { today, week, month }
 
+typedef _OrderList = ({List<DeliveryOrder> rows, bool? online, int? waiting});
+
 class OrderService extends ChangeNotifier {
   final ApiClient api;
   final DeliveryOutbox outbox;
@@ -39,6 +41,12 @@ class OrderService extends ChangeNotifier {
 
   /// يزيد مع كل تغيير محلّي: قائمةٌ طُلبت قبله لا تمحوه
   int _revision = 0;
+
+  bool _online = false;
+  int _waiting = 0;
+
+  /// أول قائمةٍ بعد بدء النوبة ليست «جديدة»: عشر رنّاتٍ معاً لا تقول شيئاً
+  bool _quietNext = false;
 
   Future<void>? _refreshing;
   bool _refreshAgain = false;
@@ -64,10 +72,19 @@ class OrderService extends ChangeNotifier {
   String? get acceptingId => _accepting?.id;
   String? get statsError => _statsError;
 
-  /// طلبٌ لم يره السائق من قبل — للتنبيه
+  /// طلبٌ جديد، أو طلبٌ له صار جاهزاً — للتنبيه
   Stream<DeliveryOrder> get newOrders => _newOrders.stream;
 
-  Iterable<DeliveryOrder> get _working => _orders.where((o) => !outbox.isPending(o.id));
+  /// «متصل» كما هو على الخادم. غير المتصل لا يرى طلباً ولا يقبله.
+  bool get isOnline => _online;
+
+  /// معيَّنة له وتنتظر أن يبدأ نوبته. عددٌ لا قائمة.
+  int get waiting => _online ? 0 : _waiting;
+
+  /// ما يُعرض الآن: خارج النوبة لا يبقى إلا ما يوصله، فالبضاعة في يده
+  Iterable<DeliveryOrder> get _visible => _online ? _orders : _orders.where((o) => o.isDelivering);
+
+  Iterable<DeliveryOrder> get _working => _visible.where((o) => !outbox.isPending(o.id));
 
   /// ما في يد السائق الآن. القائمة لا المفرد: التاجر قد يعيّن أكثر من واحد.
   List<DeliveryOrder> get active => _working.where((o) => o.isDelivering).toList();
@@ -82,7 +99,7 @@ class OrderService extends ChangeNotifier {
   DriverStats? stats(EarningsPeriod period) => _stats[period];
 
   DeliveryOrder? find(String id) {
-    for (final order in _orders) {
+    for (final order in _visible) {
       if (order.id == id) return order;
     }
     for (final list in _history.values) {
@@ -119,13 +136,13 @@ class OrderService extends ChangeNotifier {
       _refreshAgain = false;
       final revision = _revision;
       try {
-        final rows = await _loadOrders();
+        final list = await _loadOrders();
         if (epoch != _epoch) return;
         if (revision != _revision) {
           _refreshAgain = true;
           continue;
         }
-        _apply(rows);
+        _apply(list);
         _error = null;
       } catch (e) {
         if (epoch != _epoch) return;
@@ -137,7 +154,16 @@ class OrderService extends ChangeNotifier {
     unawaited(_retryPickups());
   }
 
-  Future<List<DeliveryOrder>> _loadOrders() async => _parse((await api.get('/delivery/driver/orders'))['data']);
+  Future<_OrderList> _loadOrders() async {
+    final res = await api.get('/delivery/driver/orders');
+    final meta = res['meta'] is Map ? res['meta'] as Map : const {};
+    return (
+      rows: _parse(res['data']),
+      // خادمٌ أقدم لا يرسلهما: يبقى الحضور كما عرفناه، والعدد يُحسب مما وصل
+      online: meta['isOnline'] as bool?,
+      waiting: (meta['waiting'] as num?)?.toInt(),
+    );
+  }
 
   /// صفّاً صفّاً: حقلٌ فاسد في طلبٍ واحد لا يُخفي البقية
   static List<DeliveryOrder> _parse(Object? rows) {
@@ -153,19 +179,34 @@ class OrderService extends ChangeNotifier {
     return parsed;
   }
 
-  void _apply(List<DeliveryOrder> rows) {
+  void _apply(_OrderList list) {
     final unique = <String, DeliveryOrder>{};
-    for (final order in rows) {
+    for (final order in list.rows) {
       if (order.pickedUp) _pickedUpLocally.remove(order.id);
       unique[order.id] = _pickedUpLocally.contains(order.id) ? order.copyWith(pickedUp: true) : order;
     }
     _orders = List.unmodifiable(unique.values);
+    if (list.online != null) _setPresence(list.online!);
+    _waiting = list.waiting ?? _orders.where((o) => !o.isAvailable && !o.isDelivering).length;
 
     // بالمعرّف لا بالعدد: طلبٌ خرج وآخر دخل معاً لا يغيّران العدد، فكان
     // التنبيه يصمت عن الجديد
-    final fresh = [for (final o in _orders) if (_seen.add(o.id) && !o.isDelivering) o];
-    if (_loaded) fresh.forEach(_newOrders.add);
+    //
+    // والمعيَّن له يُنبَّه مرّتين: حين يصل، وحين يجهز. الثانية هي لحظة
+    // تحرّكه، وكانت تمرّ صامتة لأنه «رآه» وهو قيد التحضير.
+    final fresh = <DeliveryOrder>[];
+    for (final o in _visible) {
+      final first = _seen.add(o.id), ready = o.isReady && _seen.add('${o.id} ready');
+      if ((first || ready) && !o.isDelivering) fresh.add(o);
+    }
+    if (_loaded && !_quietNext) fresh.forEach(_newOrders.add);
     _loaded = true;
+    _quietNext = false;
+  }
+
+  void _setPresence(bool online) {
+    if (online && !_online) _quietNext = true;
+    _online = online;
   }
 
   Future<void> fetchStats([EarningsPeriod period = EarningsPeriod.week]) async {
@@ -217,6 +258,7 @@ class OrderService extends ChangeNotifier {
           ? const ActionResult.success()
           : const ActionResult.failure('أكمل طلبك الحالي ثم اقبل غيره'));
     }
+    if (!_online) return Future.value(const ActionResult.failure('ابدأ نوبتك أولاً ثم اقبل الطلب'));
     final future = _accept(id).whenComplete(() {
       _accepting = null;
       notifyListeners();
@@ -246,13 +288,15 @@ class OrderService extends ChangeNotifier {
       // الردّ ضاع، أو قال «لديك طلب قيد التوصيل» لأن هذا الطلب نفسه صار له
       // في محاولةٍ سابقة. القائمة على الخادم هي الحكم.
       try {
-        final rows = await _loadOrders();
+        final list = await _loadOrders();
         if (epoch != _epoch) return const ActionResult.failure('انتهت الجلسة');
         _revision++;
-        _apply(rows);
+        _apply(list);
         notifyListeners();
-        final order = rows.where((o) => o.id == id).firstOrNull;
+        final order = list.rows.where((o) => o.id == id).firstOrNull;
         if (order != null && order.isDelivering) return const ActionResult.success();
+        // انتهت نوبته من جهازٍ آخر: السبب هو الحضور لا الطلب
+        if (!_online) return ActionResult.failure(e.message);
         if (order == null) return const ActionResult.failure('لم يعد هذا الطلب متاحاً');
         return ActionResult.failure(e.message);
       } on ApiFailure {
@@ -340,20 +384,36 @@ class OrderService extends ChangeNotifier {
   // ─── الحضور والدعم ───
 
   Future<ActionResult> setOnline(bool online) async {
+    // قبولٌ في طريقه: نتيجته أولاً، وإلا انتهت النوبة وفي اليد طلبٌ لا يُعرف
+    if (!online) await _accepting?.future;
+    final epoch = _epoch;
     try {
       await api.post(online ? '/delivery/driver/online' : '/delivery/driver/offline');
-      return const ActionResult.success();
     } on ApiFailure catch (e) {
+      // الردّ ضاع وربما تبدّل الحضور: القائمة تحمل الجواب
+      if (e.isAmbiguous && epoch == _epoch) unawaited(refresh());
       return ActionResult.failure(e.message);
     }
+    if (epoch != _epoch) return const ActionResult.failure('انتهت الجلسة');
+    // قائمةٌ طُلبت قبل التبديل تحمل حضوراً قديماً
+    _revision++;
+    _setPresence(online);
+    notifyListeners();
+    final list = refresh();
+    if (online) await list;
+    return const ActionResult.success();
   }
 
-  Future<bool?> fetchOnline() async {
+  /// لخادمٍ لا يرسل الحضور مع القائمة
+  Future<void> fetchOnline() async {
+    final epoch = _epoch, revision = _revision;
     try {
       final data = (await api.get('/delivery/driver/availability'))['data'] as Map;
-      return data['isOnline'] == true;
+      if (epoch != _epoch || revision != _revision) return;
+      _setPresence(data['isOnline'] == true);
+      notifyListeners();
     } catch (_) {
-      return null;
+      // يُعرف من القائمة أو من التحديث التالي
     }
   }
 
@@ -374,7 +434,8 @@ class OrderService extends ChangeNotifier {
     _epoch++;
     _revision++;
     _orders = const [];
-    _loaded = _loading = false;
+    _loaded = _loading = _online = _quietNext = false;
+    _waiting = 0;
     _error = _statsError = null;
     _refreshing = null;
     _refreshAgain = false;

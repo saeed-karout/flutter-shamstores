@@ -269,7 +269,10 @@ class _HomeScreenState extends State<HomeScreen> {
         ...offers.map(offer),
         if (preparing.isNotEmpty) _heading('يحضّرها المحل لك', preparing.length),
         ...preparing.map(offer),
-        if (active.isEmpty && assigned.isEmpty && preparing.isEmpty && offers.isEmpty)
+        // خارج النوبة تُقال الحال ولو كان في يده طلبٌ يوصله
+        if (session.isSwitching && offers.isEmpty && assigned.isEmpty)
+          const SkeletonList(count: 1, height: 190)
+        else if (!session.isOnline || (active.isEmpty && assigned.isEmpty && preparing.isEmpty && offers.isEmpty))
           session.isOnline
               ? const MessageState(
                   icon: Icons.radar_rounded,
@@ -278,7 +281,9 @@ class _HomeScreenState extends State<HomeScreen> {
               : MessageState(
                   icon: Icons.nights_stay_outlined,
                   title: 'أنت خارج النوبة',
-                  body: 'ابدأ نوبتك لتصلك الطلبات القريبة منك.',
+                  body: orders.waiting > 0
+                      ? '${counted(orders.waiting, 'طلب معيّن', 'طلبان معيّنان', 'طلبات معيّنة')} لك بانتظار أن تبدأ نوبتك.'
+                      : 'لا تظهر لك طلبات ولا تُقبل حتى تبدأ نوبتك.',
                   action: 'ابدأ النوبة',
                   onAction: session.isSwitching ? null : () => _toggle(true)),
       ],

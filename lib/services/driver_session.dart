@@ -10,6 +10,7 @@ import 'location_service.dart';
 import 'order_service.dart';
 import 'push_service.dart';
 import 'socket_service.dart';
+import 'support_contacts.dart';
 
 /// نوبة السائق: ما يبدأ مع الدخول وينتهي معه.
 ///
@@ -33,16 +34,18 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
     required this.socket,
   }) {
     auth.addListener(_onAuth);
+    orders.addListener(_onOrders);
   }
 
   bool _running = false;
-  bool _online = false;
+  bool _wasOnline = false;
+  bool _needsLocation = false;
   bool _switching = false;
   bool _offlineNetwork = false;
   Timer? _poll;
   final List<StreamSubscription<void>> _subs = [];
 
-  bool get isOnline => _online;
+  bool get isOnline => orders.isOnline;
   bool get isSwitching => _switching;
 
   /// الهاتف بلا شبكة إطلاقاً
@@ -51,6 +54,22 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
   void _onAuth() {
     if (auth.isAuthenticated && !_running) unawaited(_start());
     if (!auth.isAuthenticated && _running) unawaited(_teardown());
+  }
+
+  /// الحضور يصل مع القائمة: قد يتبدّل من جهازٍ آخر أو يكون باقياً من جلسةٍ
+  /// سابقة، والموقع يتبعه
+  void _onOrders() {
+    final online = orders.isOnline;
+    final changed = online != _wasOnline;
+    final needed = online || orders.active.isNotEmpty;
+    final release = _needsLocation && !needed;
+    _wasOnline = online;
+    _needsLocation = needed;
+    if (changed) notifyListeners();
+    if (_switching || !_running) return;
+    if (changed && online) unawaited(location.start());
+    // انتهت النوبة وخلت اليد: لا يُتتبَّع من لا يعمل
+    if (release) unawaited(location.stop());
   }
 
   Future<void> _start() async {
@@ -69,15 +88,10 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(PushService.registerToken(api));
     unawaited(inbox.refreshUnread());
     unawaited(orders.fetchStats());
+    unawaited(orders.fetchOnline());
     unawaited(_sync());
+    unawaited(SupportContacts.load(api, auth.user!.id));
     _schedulePoll();
-
-    // الحضور من الخادم لا من ذاكرة الشاشة: قد يكون متصلاً من جلسةٍ سابقة
-    final online = await orders.fetchOnline();
-    if (!_running || online != true) return;
-    _online = true;
-    notifyListeners();
-    await location.start();
   }
 
   Future<void> _sync() async {
@@ -111,13 +125,13 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(inbox.refreshUnread());
     // قد يكون عاد من إعدادات النظام بعد منح الإذن
     unawaited(location.check().then((access) {
-      if (_online && access == LocationAccess.granted) location.start();
+      if (isOnline && access == LocationAccess.granted) location.start();
     }));
   }
 
   /// يعيد رسالة خطأ أو `null`
   Future<String?> setOnline(bool value) async {
-    if (_switching || value == _online) return null;
+    if (_switching || value == isOnline) return null;
     _switching = true;
     notifyListeners();
     try {
@@ -134,8 +148,8 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
         if (value) await location.stop();
         return result.message;
       }
-      _online = value;
-      if (!value) await location.stop();
+      // إطفاء GPS لا يُنتظر: النوبة انتهت، والزرّ لا يُحبس خلفه
+      if (!value && orders.active.isEmpty) unawaited(location.stop());
       return null;
     } finally {
       _switching = false;
@@ -144,7 +158,7 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> logout() async {
-    if (_online) await orders.setOnline(false).timeout(const Duration(seconds: 4), onTimeout: _gaveUp);
+    if (isOnline) await orders.setOnline(false).timeout(const Duration(seconds: 4), onTimeout: _gaveUp);
     await PushService.unregisterToken(api).timeout(const Duration(seconds: 4), onTimeout: () {});
     await auth.logout();
   }
@@ -153,7 +167,6 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _teardown() async {
     _running = false;
-    _online = false;
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     for (final sub in _subs) {
@@ -171,6 +184,7 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     auth.removeListener(_onAuth);
+    orders.removeListener(_onOrders);
     if (_running) {
       WidgetsBinding.instance.removeObserver(this);
       _poll?.cancel();

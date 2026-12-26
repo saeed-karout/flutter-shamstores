@@ -36,6 +36,45 @@ void main() {
     }
   });
 
+  test('غير المتصل ×100: لا يرى ولا يقبل ولا يُرنّ له، ومن أنهى نوبته أثناء القبول لا يخسره', () async {
+    for (var round = 0; round < 100; round++) {
+      final server = FakeServer(seed: round, maxDelayMs: 1)
+        ..legacy = round.isOdd
+        ..offDuty.add('d1')
+        ..addOrder('o')
+        ..addOrder('mine', driver: 'd1');
+      final d = await driver(server, 'd1');
+      await d.fetchOnline();
+      final rings = <String>[];
+      d.newOrders.listen((o) => rings.add(o.id));
+      expect((d.isOnline, d.available.length, d.assigned.length, d.waiting), (false, 0, 0, 1), reason: 'الجولة $round');
+      expect(d.find('o'), isNull);
+      expect((await d.accept('o')).ok, isFalse);
+      expect(server.count('/accept'), 0);
+
+      expect((await d.setOnline(true)).ok, isTrue);
+      expect((d.available.length, d.assigned.length, d.waiting), (1, 1, 0));
+      await Future<void>.delayed(Duration.zero);
+      expect(rings, isEmpty, reason: 'ما كان ينتظره ليس جديداً');
+
+      final accepting = d.accept('o');
+      final leaving = d.setOnline(false);
+      expect((await accepting).ok, isTrue);
+      await leaving;
+      expect((d.isOnline, d.active.single.id, d.assigned.length), (false, 'o', 0));
+    }
+  });
+
+  test('الخادم يرفض من انتهت نوبته من جهازٍ آخر: يُقال السبب لا «لم يعد متاحاً»', () async {
+    final server = FakeServer()..addOrder('o');
+    final d = await driver(server, 'd1');
+    server.offDuty.add('d1');
+    final result = await d.accept('o');
+    expect((result.ok, d.isOnline, d.available.length), (false, false, 0));
+    expect(result.message, contains('غير متصل'));
+    expect(server.orders['o']!['assignedDriverId'], isNull);
+  });
+
   test('مئة ضغطةٍ على «اقبل» = نداءٌ واحد', () async {
     final server = FakeServer()..addOrder('o');
     final d = await driver(server, 'd1');
@@ -112,6 +151,20 @@ void main() {
     await d.refresh();
     await settle();
     expect(alerts, ['b']);
+  });
+
+  test('المعيَّن له يُنبَّه حين يصل وحين يجهز، لا أكثر', () async {
+    final server = FakeServer();
+    final d = await driver(server, 'd1');
+    final alerts = <String>[];
+    d.newOrders.listen((o) => alerts.add('${o.id} ${o.status}'));
+    server.addOrder('a', driver: 'd1', status: 'preparing');
+    await d.refresh();
+    server.orders['a']!['status'] = 'ready';
+    await d.refresh();
+    await d.refresh();
+    await settle();
+    expect(alerts, ['a preparing', 'a ready']);
   });
 
   test('صفٌّ فاسد لا يُخفي البقية', () async {

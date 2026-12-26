@@ -2,74 +2,42 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
+import '../services/auth_service.dart';
+import '../services/support_contacts.dart';
 import '../utils/constants.dart';
 import '../utils/launch.dart';
 import 'ui.dart';
 
-class SupportContact {
-  final String key;
-  final String label;
-  final String hint;
-  final String phone;
-  final String? whatsapp;
-
-  const SupportContact(
-      {required this.key, required this.label, required this.hint, required this.phone, this.whatsapp});
-
-  factory SupportContact.fromJson(Map<String, dynamic> json) => SupportContact(
-        key: json['key']?.toString() ?? '',
-        label: json['label']?.toString() ?? '',
-        hint: json['hint']?.toString() ?? '',
-        phone: json['phone']?.toString() ?? '',
-        whatsapp: json['whatsapp']?.toString(),
-      );
-
-  bool get isEmergency => const {'police', 'ambulance', 'fire'}.contains(key);
-}
-
 /// رقمٌ واحد بضغطةٍ واحدة لسائقٍ وحده على الطريق.
 ///
-/// أرقام الطوارئ تظهر **فوراً** بلا انتظار الشبكة — الشبكة أوّل ما يسقط في
-/// الطوارئ — ثم يلحق بها رقم المحل والدعم حين يصلان.
+/// تظهر **فوراً** مما حُفظ على الهاتف، ثم تُحدَّث من الخادم: الشبكة أوّل ما
+/// يسقط في الطوارئ.
 class SosSheet extends StatefulWidget {
   const SosSheet({super.key});
 
   static Future<void> show(BuildContext context) => showModalBottomSheet<void>(
       context: context, isScrollControlled: true, useSafeArea: true, builder: (_) => const SosSheet());
 
-  static const emergency = [
-    SupportContact(key: 'police', label: 'الشرطة', hint: 'حادث أو اعتداء', phone: '112'),
-    SupportContact(key: 'ambulance', label: 'الإسعاف', hint: 'إصابة', phone: '110'),
-    SupportContact(key: 'fire', label: 'الإطفاء', hint: 'حريق', phone: '113'),
-  ];
-
   @override
   State<SosSheet> createState() => _SosSheetState();
 }
 
 class _SosSheetState extends State<SosSheet> {
-  List<SupportContact> _contacts = SosSheet.emergency;
+  List<SupportContact> _contacts = SupportContacts.emergency;
   String? _note;
 
   @override
   void initState() {
     super.initState();
-    _load(context.read<ApiClient>());
+    _load(context.read<ApiClient>(), context.read<AuthService>().user?.id ?? '');
   }
 
-  Future<void> _load(ApiClient api) async {
-    try {
-      final data = (await api.get('/delivery/support/contact'))['data'];
-      final list = [
-        for (final row in (data is Map ? data['contacts'] as List? : null) ?? const [])
-          if (row is Map) SupportContact.fromJson(Map<String, dynamic>.from(row)),
-      ].where((c) => c.phone.isNotEmpty).toList();
-      if (!mounted || list.isEmpty) return;
-      final keys = list.map((c) => c.key).toSet();
-      setState(() => _contacts = [...list, ...SosSheet.emergency.where((c) => !keys.contains(c.key))]);
-    } catch (_) {
-      if (mounted) setState(() => _note = 'تعذّر جلب رقم المحل. أرقام الطوارئ تعمل دائماً');
-    }
+  Future<void> _load(ApiClient api, String userId) async {
+    final saved = await SupportContacts.saved(userId);
+    if (mounted) setState(() => _contacts = saved);
+    final fresh = await SupportContacts.load(api, userId);
+    if (!mounted) return;
+    setState(() => fresh == null ? _note = 'لا اتصال بالخادم. هذه آخر أرقام وصلت' : _contacts = fresh);
   }
 
   @override

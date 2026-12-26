@@ -17,6 +17,7 @@ import '../utils/constants.dart';
 import '../utils/formatters.dart';
 import '../utils/geo.dart';
 import '../utils/launch.dart';
+import '../widgets/call_sheet.dart';
 import '../widgets/collect_payment_sheet.dart';
 import '../widgets/order_cards.dart';
 import '../widgets/sham_map.dart';
@@ -293,7 +294,6 @@ class _TripScreenState extends State<TripScreen> {
   Widget _panel(DeliveryOrder order, bool toCustomer, LatLng? target, RouteProgress? progress) {
     final text = Theme.of(context).textTheme;
     final me = _driver.value;
-    final phone = toCustomer ? order.customerPhone : order.restaurantPhone;
     final eta = progress != null
         ? '${formatDuration(progress.remainingSeconds)}، ${formatDistance(progress.remainingMeters)}'
         : me != null && target != null
@@ -330,11 +330,7 @@ class _TripScreenState extends State<TripScreen> {
         ),
       const SizedBox(height: 12),
       Row(children: [
-        _contact(Icons.call_rounded, 'اتصل', phone == null ? null : () => Launch.call(phone)),
-        if (toCustomer) ...[
-          const SizedBox(width: 8),
-          _contact(Icons.chat_rounded, 'واتساب', phone == null ? null : () => Launch.whatsApp(phone)),
-        ],
+        _contact(Icons.call_rounded, 'اتصل', () => CallSheet.show(context, order)),
         const SizedBox(width: 8),
         _contact(Icons.near_me_outlined, 'خرائط', target == null ? null : () => Launch.navigate(target)),
       ]),

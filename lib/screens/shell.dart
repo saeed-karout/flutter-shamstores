@@ -6,12 +6,12 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../models/order_model.dart';
-import '../services/driver_session.dart';
 import '../services/inbox_service.dart';
 import '../services/order_service.dart';
 import '../services/push_service.dart';
 import '../utils/constants.dart';
 import '../utils/formatters.dart';
+import '../widgets/ui.dart';
 import 'account_screen.dart';
 import 'earnings_screen.dart';
 import 'history_screen.dart';
@@ -54,15 +54,15 @@ class _ShellState extends State<Shell> {
 
   void _onNewOrder(DeliveryOrder order) {
     if (!mounted) return;
-    // العروض المفتوحة لا تُزعج من أنهى نوبته؛ وما عيّنه له المحل يُسمع دائماً
-    if (order.isAvailable && !context.read<DriverSession>().isOnline) return;
     HapticFeedback.heavyImpact();
     _player.play(AssetSource('sounds/notification.mp3')).catchError((Object e) => debugPrint('sound: $e'));
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         duration: const Duration(seconds: 8),
-        content: Text('طلب جديد من ${order.restaurantName ?? 'المحل'}: ${Money.format(order.deliveryFee)}'),
+        content: Text(order.isReady && !order.isAvailable
+            ? 'طلبك جاهز للاستلام من ${order.restaurantName ?? 'المحل'}'
+            : 'طلب جديد من ${order.restaurantName ?? 'المحل'}: ${Money.format(order.deliveryFee)}'),
         action: SnackBarAction(
           label: 'اعرضه',
           textColor: AppColors.go,
@@ -86,6 +86,8 @@ class _ShellState extends State<Shell> {
     final id = data['orderId']?.toString();
     if (id != null && orders.find(id) != null) {
       unawaited(navigator.pushNamed(AppRoutes.orderDetail, arguments: id));
+    } else if (id != null && !orders.isOnline) {
+      showNotice(context, 'أنت غير متصل. ابدأ نوبتك لترى الطلب');
     }
   }
 

@@ -9,8 +9,10 @@ import '../services/location_service.dart';
 import '../services/order_service.dart';
 import '../services/push_service.dart';
 import '../utils/constants.dart';
+import '../widgets/driver_avatar.dart';
 import '../widgets/sos_sheet.dart';
 import '../widgets/ui.dart';
+import 'profile_screen.dart';
 import 'support_screen.dart';
 
 class AccountScreen extends StatefulWidget {
@@ -90,11 +92,7 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
       appBar: AppBar(title: const Text('حسابي')),
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
         Row(children: [
-          CircleAvatar(
-              radius: 30,
-              backgroundColor: AppColors.go,
-              foregroundColor: AppColors.ink,
-              child: Text(name.characters.first, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700))),
+          DriverAvatar(name: name, url: user.avatarUrl, radius: 30),
           const SizedBox(width: 14),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -105,6 +103,13 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
           ),
           Tag(rating == null ? 'لا تقييم بعد' : rating.toStringAsFixed(1), icon: Icons.star_rounded),
         ]),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () =>
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileScreen())),
+          icon: const Icon(Icons.edit_outlined),
+          label: const Text('عدّل بياناتك وصورتك'),
+        ),
         const SizedBox(height: 22),
         Text('جاهزية هاتفك لاستقبال الطلبات', style: text.titleMedium),
         const SizedBox(height: 8),
@@ -131,7 +136,7 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
           child: Column(children: [
             ListTile(
                 leading: const Icon(Icons.sos_rounded, color: AppColors.error),
-                title: const Text('أرقام الطوارئ والمحل'),
+                title: const Text('أرقام الدعم والطوارئ'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => SosSheet.show(context)),
             const Divider(indent: 18, endIndent: 18),

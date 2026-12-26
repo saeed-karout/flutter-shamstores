@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart' show DioMediaType, FormData, MultipartFile;
 import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
@@ -11,6 +12,7 @@ class AuthUser {
   final String email;
   final String phone;
   final String role;
+  final String? avatarUrl;
 
   const AuthUser({
     required this.id,
@@ -18,6 +20,7 @@ class AuthUser {
     required this.email,
     required this.phone,
     required this.role,
+    this.avatarUrl,
   });
 
   factory AuthUser.fromJson(Map<String, dynamic> json) => AuthUser(
@@ -26,6 +29,7 @@ class AuthUser {
         email: json['email'] as String? ?? '',
         phone: json['phone'] as String? ?? '',
         role: json['role'] as String? ?? '',
+        avatarUrl: (json['avatarUrl'] as String?)?.trim().isEmpty ?? true ? null : json['avatarUrl'] as String,
       );
 }
 
@@ -111,6 +115,41 @@ class AuthService extends ChangeNotifier {
     } finally {
       _busy = false;
       notifyListeners();
+    }
+  }
+
+  /// الاسم والهاتف والصورة للسائق نفسه. يعيد رسالة خطأ أو `null`.
+  ///
+  /// [photo] صورةٌ جديدة، و[removePhoto] يعيده إلى حرف اسمه.
+  Future<String?> updateProfile(
+      {required String name, required String phone, Uint8List? photo, bool removePhoto = false}) async {
+    final id = _user?.id;
+    try {
+      String? url;
+      if (photo != null) {
+        final uploaded = await api.post('/upload',
+            data: FormData.fromMap({
+              'type': 'drivers',
+              'subType': 'avatar',
+              'image': MultipartFile.fromBytes(photo,
+                  filename: 'avatar.jpg', contentType: DioMediaType('image', 'jpeg')),
+            }));
+        url = (uploaded['data'] as Map?)?['imageUrl'] as String?;
+        if (url == null) return 'لم تُرفع الصورة. حاول مرة أخرى';
+      }
+      final res = await api.patch('/auth/profile', data: {
+        'name': name.trim(),
+        'phone': phone.trim(),
+        if (url != null) 'avatarUrl': url else if (removePhoto) 'avatarUrl': '',
+      });
+      if (_user == null || _user!.id != id) return 'انتهت الجلسة';
+      final data = Map<String, dynamic>.from(res['data'] as Map);
+      _user = AuthUser.fromJson(data);
+      await store.saveUser(jsonEncode(data));
+      notifyListeners();
+      return null;
+    } catch (e) {
+      return ApiFailure.from(e, fallback: 'تعذّر حفظ بياناتك').message;
     }
   }
 
