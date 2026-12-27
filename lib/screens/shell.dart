@@ -11,12 +11,14 @@ import '../services/order_service.dart';
 import '../services/push_service.dart';
 import '../utils/constants.dart';
 import '../utils/formatters.dart';
+import '../widgets/order_money.dart';
 import '../widgets/ui.dart';
 import 'account_screen.dart';
 import 'earnings_screen.dart';
 import 'history_screen.dart';
 import 'home_screen.dart';
 import 'notifications_screen.dart';
+import 'trip_screen.dart';
 
 /// الهيكل: أربع وجهات، وتنبيه الطلب الجديد أينما كان السائق.
 class Shell extends StatefulWidget {
@@ -31,6 +33,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   final Set<int> _opened = {0};
   final AudioPlayer _player = AudioPlayer();
   late final StreamSubscription<DeliveryOrder> _newOrders;
+  late final StreamSubscription<DeliveryOrder> _cancellations;
   late final OrderService _orders = context.read<OrderService>();
 
   /// الطلب الذي يرنّ الهاتف له الآن
@@ -42,6 +45,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _newOrders = _orders.newOrders.listen(_onNewOrder);
+    _cancellations = _orders.cancellations.listen(_onCancelled);
     _orders.addListener(_onOrders);
     PushService.onOpened = _onPushOpened;
   }
@@ -53,6 +57,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _orders.removeListener(_onOrders);
     _buzz?.cancel();
     _newOrders.cancel();
+    _cancellations.cancel();
     _player.dispose();
     super.dispose();
   }
@@ -84,13 +89,33 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         duration: offer?.remaining ?? const Duration(seconds: 8),
-        content: Text('طلب جديد من ${order.restaurantName ?? 'المحل'}: ${Money.format(order.driverFee)}'),
+        content: Text(order.deliveryFeeUnset
+            ? 'طلب جديد من ${order.restaurantName ?? 'المحل'}'
+            : 'طلب جديد من ${order.restaurantName ?? 'المحل'}: ${Money.format(order.driverFee)}'),
         action: SnackBarAction(
           label: 'اعرضه',
           textColor: AppColors.go,
           onPressed: () => Navigator.of(context).pushNamed(AppRoutes.orderDetail, arguments: order.id),
         ),
       ));
+  }
+
+  /// رحلةٌ أُلغيت: شاشتها تتبدّل وحدها، وغيرها يُغطّى بتنبيهٍ يُقرأ ويُغلق
+  void _onCancelled(DeliveryOrder order) {
+    if (!mounted) return;
+    HapticFeedback.heavyImpact();
+    _play('sounds/notification.mp3');
+    if (TripScreen.isOpen.value) return;
+    unawaited(showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.cancel_outlined, color: AppColors.error, size: 40),
+        title: const Text('أُلغي هذا الطلب'),
+        content: Text('طلب #${order.orderNumber} من ${order.restaurantName ?? 'المحل'}. لا تكمل الرحلة، '
+            'وإن كانت البضاعة معك فأعدها إلى المحل.'),
+        actions: [FilledButton(onPressed: () => Navigator.pop(context), child: const Text('فهمت'))],
+      ),
+    ));
   }
 
   bool get _inFront {

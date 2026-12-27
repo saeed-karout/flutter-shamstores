@@ -87,8 +87,8 @@ class DriverSession extends ChangeNotifier with WidgetsBindingObserver {
     _subs
       ..add(socket.orderChanges.listen((_) => _sync()))
       ..add(socket.notifications.listen((_) => inbox.refreshUnread()))
-      ..add(PushService.received.listen((_) {
-        if (!socket.isConnected) _sync();
+      ..add(PushService.received.listen((type) {
+        if (!socket.isConnected || type == PushService.cancelledType) _sync();
       }))
       ..add(Connectivity().onConnectivityChanged.listen(_onConnectivity));
 

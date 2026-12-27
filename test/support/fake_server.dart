@@ -39,6 +39,9 @@ class FakeServer implements HttpClientAdapter {
         (driver: driver, id: 'offer-${++_offerCount}', endsAt: clock.now().add(Duration(seconds: seconds)));
   }
 
+  /// ألغته الإدارة أو المحل وهو في يد سائق
+  void cancel(String id) => history.insert(0, {...orders.remove(id)!, 'status': 'cancelled'});
+
   Map<String, dynamic>? _offerFor(Object? order, String? driver) {
     final offer = offers[order];
     if (offer == null || offer.driver != driver) return null;

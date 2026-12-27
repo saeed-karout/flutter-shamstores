@@ -15,6 +15,10 @@ class Launch {
         'travelmode': 'driving',
       }));
 
+  /// حين لا نقطة على الخريطة: يُبحث عن العنوان المكتوب
+  static Future<bool> searchMap(String address) =>
+      _open(Uri.https('www.google.com', '/maps/search/', {'api': '1', 'query': address}));
+
   static Future<bool> _open(Uri uri) async {
     try {
       return await launchUrl(uri, mode: LaunchMode.externalApplication);

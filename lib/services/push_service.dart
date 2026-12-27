@@ -113,9 +113,11 @@ class PushService {
       // الرسالة الواردة والتطبيق مفتوح لا يعرضها النظام تلقائياً — نعرضها
       // بأنفسنا، وإلا بدا التطبيق صامتاً وهو يستقبل
       FirebaseMessaging.onMessage.listen((message) {
-        _received.add(null);
-        // العرض يرنّ من التطبيق نفسه ما دام أمامه، فلا يُسمع مرّتين
-        if (message.data['type'] != 'new_order') _showForeground(message);
+        final type = message.data['type']?.toString();
+        _received.add(type);
+        // العرض يرنّ من التطبيق نفسه ما دام أمامه، فلا يُسمع مرّتين. وكذلك
+        // الإلغاء: تنبيهه على الشاشة
+        if (type != 'new_order' && type != cancelledType) _showForeground(message);
       });
 
       FirebaseMessaging.onBackgroundMessage(_backgroundHandler);
@@ -140,10 +142,13 @@ class PushService {
     }
   }
 
-  static final _received = StreamController<void>.broadcast();
+  /// أُلغي طلبٌ في يد السائق
+  static const cancelledType = 'order_cancelled';
+
+  static final _received = StreamController<String?>.broadcast();
 
   /// وصل إشعارٌ والتطبيق مفتوح: قد يكون السوكِت مقطوعاً وفي الخبر طلب
-  static Stream<void> get received => _received.stream;
+  static Stream<String?> get received => _received.stream;
 
   static Future<void> _showForeground(RemoteMessage message) async {
     final notification = message.notification;

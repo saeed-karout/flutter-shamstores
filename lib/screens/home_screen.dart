@@ -15,6 +15,7 @@ import '../utils/constants.dart';
 import '../utils/formatters.dart';
 import '../utils/geo.dart';
 import '../widgets/order_cards.dart';
+import '../widgets/order_money.dart';
 import '../widgets/sham_map.dart';
 import '../widgets/ui.dart';
 import 'notifications_screen.dart';
@@ -127,7 +128,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ? here.first.customerName ?? 'الزبون'
                   : here.first.isDelivering
                       ? here.first.restaurantName ?? 'المحل'
-                      : Money.format(here.first.driverFee),
+                      : here.first.driverFeeLabel,
         ),
     ];
   }

@@ -7,6 +7,18 @@ import '../utils/formatters.dart';
 /// أسئلة السائق عن المال، بكلماتٍ واحدة في كل الشاشات: كم آخذ من العميل؟
 /// وكم أجرتي؟ وكم ثمن المنتجات والطلب كاملاً؟
 extension OrderMoney on DeliveryOrder {
+  /// لا العميل يدفعها ولا السائق يأخذها: المحل لم يضبط أجرته بعد، وليس وعداً
+  /// بتوصيلٍ مجاني
+  bool get deliveryFeeUnset => deliveryFee <= 0 && driverFee <= 0;
+
+  String get deliveryFeeLabel => deliveryFee > 0
+      ? Money.format(deliveryFee)
+      : deliveryFeeUnset
+          ? 'لم يحدّدها المحل'
+          : 'مجاني للعميل';
+
+  String get driverFeeLabel => deliveryFeeUnset ? 'لم يحدّدها المحل' : Money.format(driverFee);
+
   bool get _transfer => paymentMethod == 'sham_cash';
 
   /// ما يجري بينه وبين العميل عند الباب
@@ -40,7 +52,7 @@ class MoneyPair extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: _box(context, 'أجرتك', Money.format(order.driverFee), AppColors.go.withValues(alpha: 0.28), AppColors.ink),
+          child: _box(context, 'أجرتك', order.driverFeeLabel, AppColors.go.withValues(alpha: 0.28), AppColors.ink),
         ),
       ]),
     );
@@ -83,7 +95,7 @@ class MoneyEquation extends StatelessWidget {
         part(order.discountAmount > 0 ? 'المنتجات بعد الخصم' : 'ثمن المنتجات',
             Money.format(order.productsTotal - order.discountAmount)),
         const SizedBox(width: 8),
-        part('التوصيل', order.deliveryFee > 0 ? Money.format(order.deliveryFee) : 'مجاني للعميل'),
+        part('التوصيل', order.deliveryFeeLabel),
         const SizedBox(width: 8),
         part('إجمالي الطلب', Money.format(order.total)),
       ]),
@@ -112,7 +124,7 @@ class MoneyBill extends StatelessWidget {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       line('ثمن المنتجات', Money.format(order.productsTotal)),
       if (order.discountAmount > 0) line('خصم', Money.format(-order.discountAmount)),
-      line('التوصيل', order.deliveryFee > 0 ? Money.format(order.deliveryFee) : 'مجاني للعميل'),
+      line('التوصيل', order.deliveryFeeLabel),
       if (other.abs() >= 1) line(other > 0 ? 'رسوم أخرى' : 'تعديل على المبلغ', Money.format(other)),
       const Divider(height: 14),
       line('إجمالي الطلب', Money.format(order.total), strong: true),

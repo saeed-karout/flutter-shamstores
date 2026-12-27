@@ -297,4 +297,53 @@ void main() {
     expect(cancelled.total, 100);
     expect(cancelled.items.every((o) => o.isCancelled), isTrue);
   });
+
+  test('أُلغيت رحلته ×100: تخرج من يده، ويُقال «أُلغي» مرّةً واحدة ولو توازت النداءات', () async {
+    for (var round = 0; round < 100; round++) {
+      final server = FakeServer(seed: round, maxDelayMs: 1)..addOrder('o', driver: 'd1', status: 'delivering');
+      final d = await driver(server, 'd1');
+      final told = <String>[];
+      d.cancellations.listen((o) => told.add(o.id));
+      server.cancel('o');
+      await Future.wait([d.refresh(), d.refresh(), d.refresh()]);
+      await settle();
+      await d.refresh();
+      await settle();
+      expect(d.active, isEmpty, reason: 'الجولة $round');
+      expect(told, ['o'], reason: 'الجولة $round');
+      expect(d.find('o')!.isCancelled, isTrue);
+    }
+  });
+
+  test('أُلغيت والشبكة مقطوعة عند السؤال عن السبب: يُسأل ثانيةً حين تعود', () async {
+    final server = FakeServer()..addOrder('o', driver: 'd1', status: 'delivering');
+    final d = await driver(server, 'd1');
+    final told = <String>[];
+    d.cancellations.listen((o) => told.add(o.id));
+    server
+      ..cancel('o')
+      ..failBefore = (_, path) => path.endsWith('/history');
+    await d.refresh();
+    await settle();
+    expect((d.active.length, told.length), (0, 0));
+    server.failBefore = null;
+    await d.refresh();
+    await settle();
+    expect(told, ['o']);
+  });
+
+  test('سلّمها، أو نُقلت لغيره: لا يُقال «أُلغي»', () async {
+    final server = FakeServer()
+      ..addOrder('mine', driver: 'd1', status: 'delivering')
+      ..addOrder('moved', driver: 'd1', status: 'delivering');
+    final d = await driver(server, 'd1');
+    final told = <String>[];
+    d.cancellations.listen((o) => told.add(o.id));
+    server.orders['moved']!['assignedDriverId'] = 'd2';
+    await d.deliver(d.active.firstWhere((o) => o.id == 'mine'), paymentMethod: 'cash');
+    await d.refresh();
+    await settle();
+    expect((d.active.length, told.length), (0, 0));
+    expect(d.find('moved'), isNull);
+  });
 }

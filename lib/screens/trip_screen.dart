@@ -243,7 +243,7 @@ class _TripScreenState extends State<TripScreen> {
               top: top + 10,
               left: 12,
               right: 12,
-              child: PointerInterceptor(child: _TurnBanner(progress: progress, target: target, failed: _routeFailed)),
+              child: PointerInterceptor(child: _TurnBanner(progress: progress, target: target, toCustomer: toCustomer, failed: _routeFailed)),
             ),
             Positioned(
               bottom: 14,
@@ -283,10 +283,23 @@ class _TripScreenState extends State<TripScreen> {
             constraints: BoxConstraints(maxHeight: size.height * 0.56),
             child: SafeArea(
               top: false,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-                child: _panel(order, toCustomer, target, progress),
-              ),
+              // الفعل ثابتٌ أسفل الشاشة مهما طالت التفاصيل: لا يُمرَّر بحثاً عنه
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+                    child: _panel(order, toCustomer, target, progress),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
+                  child: toCustomer
+                      ? SlideToConfirm(
+                          key: const ValueKey('deliver'), label: 'اسحب: سلّمت الطلب', onConfirm: () => _deliver(order))
+                      : SlideToConfirm(
+                          key: const ValueKey('pickup'), label: 'اسحب: استلمت الطلب', onConfirm: () => _pickUp(order)),
+                ),
+              ]),
             ),
           ),
         ),
@@ -297,6 +310,7 @@ class _TripScreenState extends State<TripScreen> {
   Widget _panel(DeliveryOrder order, bool toCustomer, LatLng? target, RouteProgress? progress) {
     final text = Theme.of(context).textTheme;
     final me = _driver.value;
+    final address = toCustomer ? order.deliveryAddress : order.restaurantAddress;
     final eta = progress != null
         ? '${formatDuration(progress.remainingSeconds)}، ${formatDistance(progress.remainingMeters)}'
         : me != null && target != null
@@ -312,10 +326,8 @@ class _TripScreenState extends State<TripScreen> {
             if (eta != null) Text(eta, style: text.headlineSmall),
             Text((toCustomer ? order.customerName : order.restaurantName) ?? (toCustomer ? 'الزبون' : 'المحل'),
                 style: text.titleMedium),
-            Text(
-                (toCustomer ? order.deliveryAddress : order.restaurantAddress) ??
-                    'العنوان غير مسجّل. اتصل للتأكد',
-                maxLines: 2,
+            Text(address ?? 'العنوان غير مسجّل. اتصل للتأكد',
+                maxLines: target == null ? 4 : 2,
                 overflow: TextOverflow.ellipsis,
                 style: text.bodySmall),
           ]),
@@ -327,15 +339,18 @@ class _TripScreenState extends State<TripScreen> {
         ),
       ]),
       if (target == null)
-        const Padding(
-          padding: EdgeInsets.only(top: 8),
-          child: Tag('لا موقع على الخريطة لهذه الوجهة', icon: Icons.location_off_outlined, color: AppColors.warning),
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Tag(toCustomer ? 'لم يحدّد العميل موقعه على الخريطة' : 'لم يحدّد المحل موقعه على الخريطة',
+              icon: Icons.location_off_outlined, color: AppColors.warning),
         ),
       const SizedBox(height: 12),
       Row(children: [
         _contact(Icons.call_rounded, 'اتصل', () => CallSheet.show(context, order)),
         const SizedBox(width: 8),
-        _contact(Icons.near_me_outlined, 'خرائط', target == null ? null : () => Launch.navigate(target)),
+        target == null && address != null
+            ? _contact(Icons.travel_explore_rounded, 'ابحث عن العنوان', () => Launch.searchMap(address))
+            : _contact(Icons.near_me_outlined, 'خرائط', target == null ? null : () => Launch.navigate(target)),
       ]),
       const SizedBox(height: 12),
       if (toCustomer) ...[
@@ -351,13 +366,10 @@ class _TripScreenState extends State<TripScreen> {
             label: Text(_proofPath == null ? 'صورة إثبات' : 'أعد الصورة'),
           ),
         ),
-        const SizedBox(height: 4),
-        SlideToConfirm(key: const ValueKey('deliver'), label: 'اسحب: سلّمت الطلب', onConfirm: () => _deliver(order)),
       ] else ...[
         _note(Icons.shopping_bag_outlined, order.itemsSummary),
+        _note(Icons.flag_outlined, 'ثم إلى العميل: ${order.deliveryAddress ?? 'عنوانه غير مسجّل، اتصل به'}'),
         MoneyPair(order: order),
-        const SizedBox(height: 12),
-        SlideToConfirm(key: const ValueKey('pickup'), label: 'اسحب: استلمت الطلب', onConfirm: () => _pickUp(order)),
       ],
     ]);
   }
@@ -394,7 +406,11 @@ class _TripScreenState extends State<TripScreen> {
               final o? when o.isCompleted => 'سُلّم هذا الطلب',
               _ => 'لم يعد هذا الطلب معك',
             },
-            body: order?.isCompleted ?? false ? null : 'راجع المحل إن كانت البضاعة معك.',
+            body: switch (order) {
+              final o? when o.isCompleted => null,
+              final o? when o.isCancelled => 'لا تكمل الرحلة. إن كانت البضاعة معك فأعدها إلى المحل.',
+              _ => 'راجع المحل إن كانت البضاعة معك.',
+            },
             action: 'عُد إلى الطلبات',
             onAction: () => Navigator.of(context).popUntil((r) => r.isFirst),
           ),
@@ -445,9 +461,10 @@ class _Stages extends StatelessWidget {
 class _TurnBanner extends StatelessWidget {
   final RouteProgress? progress;
   final LatLng? target;
+  final bool toCustomer;
   final bool failed;
 
-  const _TurnBanner({required this.progress, required this.target, required this.failed});
+  const _TurnBanner({required this.progress, required this.target, required this.toCustomer, required this.failed});
 
   @override
   Widget build(BuildContext context) {
@@ -460,12 +477,12 @@ class _TurnBanner extends StatelessWidget {
       _ => (
           Icons.route_rounded,
           target == null
-              ? 'لا موقع مسجّل للوجهة'
+              ? (toCustomer ? 'اتبع عنوان العميل المكتوب' : 'اتبع عنوان المحل المكتوب')
               : failed
                   ? 'لم يصل الطريق، الشبكة ضعيفة'
                   : 'نحسب لك الطريق…',
           target == null
-              ? 'اتصل واسأل عن المكان'
+              ? 'لا نقطة له على الخريطة. اتصل إن احتجت'
               : failed
                   ? 'اتبع النقطة على الخريطة. نعيد المحاولة وحدنا'
                   : null
@@ -558,7 +575,9 @@ class _Finished extends StatelessWidget {
             Text(
               queued
                   ? 'الشبكة ضعيفة. يُرسل وحده عند عودتها، ولا تحتاج أن تعيد شيئاً.'
-                  : 'أجرتك ${Money.format(order.driverFee)}، أُضيفت إلى أرباحك.',
+                  : order.deliveryFeeUnset
+                      ? 'لم يحدّد المحل أجرة هذا التوصيل. راجعه بشأنها.'
+                      : 'أجرتك ${Money.format(order.driverFee)}، أُضيفت إلى أرباحك.',
               textAlign: TextAlign.center,
               style: white,
             ),

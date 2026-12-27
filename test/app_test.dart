@@ -365,4 +365,70 @@ void main() {
       await app.stop();
     });
   }
+
+  testWidgets('ألغته الإدارة والرحلة مفتوحة: تتوقّف ويُقال السبب', (tester) async {
+    final server = FakeServer()..addOrder('o', driver: 'd1', status: 'delivering');
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    await app.tap('تابع الرحلة');
+    expect(find.text('اسحب: استلمت الطلب'), findsOneWidget);
+    server.cancel('o');
+    await tester.pump(const Duration(seconds: 31));
+    await app.settle();
+    expect(find.text('أُلغي هذا الطلب'), findsOneWidget);
+    expect(find.textContaining('فأعدها إلى المحل'), findsOneWidget);
+    expect(find.text('اسحب: استلمت الطلب'), findsNothing);
+    await app.tap('عُد إلى الطلبات');
+    expect(find.text('تابع الرحلة'), findsNothing);
+    await app.stop();
+  });
+
+  testWidgets('ألغته الإدارة وهو في شاشةٍ أخرى: تنبيهٌ يُقرأ ويُغلق', (tester) async {
+    final server = FakeServer()..addOrder('o', driver: 'd1', status: 'delivering');
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    server.cancel('o');
+    await tester.pump(const Duration(seconds: 31));
+    await app.settle();
+    expect(find.text('أُلغي هذا الطلب'), findsOneWidget);
+    expect(find.textContaining('N-o'), findsOneWidget);
+    await app.tap('فهمت');
+    expect(find.text('أُلغي هذا الطلب'), findsNothing);
+    await app.stop();
+  });
+
+  testWidgets('محلٌّ بلا موقع ولا أجرة: يُقال من الناقص، والعنوان المكتوب ظاهر', (tester) async {
+    final server = FakeServer()
+      ..addOrder('o', driver: 'd1', status: 'delivering', extra: {
+        'deliveryFee': 0,
+        'driverFee': 0,
+        'total': 45000,
+        'deliveryLat': null,
+        'deliveryLng': null,
+        'restaurant': {'name': 'متجر التقنية', 'address': 'حمص، شارع الدبلان', 'phone': '0111234567'},
+      });
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    await app.tap('تابع الرحلة');
+    expect(find.text('لم يحدّد المحل موقعه على الخريطة'), findsOneWidget);
+    expect(find.text('حمص، شارع الدبلان'), findsOneWidget);
+    expect(find.textContaining('ثم إلى العميل: المزة'), findsOneWidget);
+    expect(find.text('ابحث عن العنوان'), findsOneWidget);
+    expect(find.text('لم يحدّدها المحل'), findsOneWidget);
+    expect(find.textContaining('مجاني'), findsNothing);
+
+    await app.slide('اسحب: استلمت الطلب');
+    expect(find.text('لم يحدّد العميل موقعه على الخريطة'), findsOneWidget);
+    expect(find.textContaining('المزة، شارع الجلاء'), findsOneWidget);
+    await app.stop();
+  });
+
+  testWidgets('توصيلٌ مجاني فعلاً: مجاني للعميل، وأجرة السائق كاملة', (tester) async {
+    final server = FakeServer()..addOrder('o', extra: {'deliveryFee': 0, 'driverFee': 7000, 'total': 45000});
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    expect(find.text('مجاني للعميل'), findsOneWidget);
+    expect(find.text('7,000 ل.س'), findsWidgets);
+    await app.stop();
+  });
 }

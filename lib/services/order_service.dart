@@ -75,6 +75,13 @@ class OrderService extends ChangeNotifier {
   Timer? _offerEnd;
   final _newOrders = StreamController<DeliveryOrder>.broadcast();
 
+  /// كانت في يده وغابت عن قائمة الخادم، ولا يُعرف بعد لماذا
+  final Set<String> _missing = {};
+
+  /// أُلغيت وهي في يده: تبقى ليقرأ السائق ما حدث، لا «لم يعد هذا الطلب معك»
+  final Map<String, DeliveryOrder> _cancelled = {};
+  final _cancellations = StreamController<DeliveryOrder>.broadcast();
+
   final Map<EarningsPeriod, DriverStats> _stats = {};
   String? _statsError;
 
@@ -94,6 +101,9 @@ class OrderService extends ChangeNotifier {
 
   /// طلبٌ يمكن قبوله وصل للتوّ، أو عاد إليه الدور فيه — للتنبيه
   Stream<DeliveryOrder> get newOrders => _newOrders.stream;
+
+  /// رحلةٌ ألغتها الإدارة أو المحل أثناء سيرها — للتنبيه
+  Stream<DeliveryOrder> get cancellations => _cancellations.stream;
 
   /// «متصل» كما هو على الخادم. غير المتصل لا يرى طلباً ولا يقبله.
   bool get isOnline => _online;
@@ -135,6 +145,7 @@ class OrderService extends ChangeNotifier {
     for (final order in _visible) {
       if (order.id == id) return order;
     }
+    if (_cancelled[id] case final order?) return order;
     for (final list in _history.values) {
       final order = list.find(id);
       if (order != null) return order;
@@ -189,6 +200,32 @@ class OrderService extends ChangeNotifier {
     _loading = false;
     notifyListeners();
     unawaited(_retryPickups());
+    unawaited(_explainMissing());
+  }
+
+  /// لماذا غابت رحلته؟ يُسأل السجلّ بدل أن يُنتظر خبر السوكِت: قد يكون مقطوعاً
+  /// أو التطبيق مغلقاً حين أُلغيت.
+  Future<void> _explainMissing() async {
+    if (_missing.isEmpty) return;
+    final epoch = _epoch;
+    final asked = _missing.toSet();
+    try {
+      final page = await _fetchHistory(HistoryFilter.cancelled, 1);
+      if (epoch != _epoch) return;
+      // نداءان متزامنان: من سبق أزالها فأعلنها، فلا يُنبَّه السائق مرّتين
+      asked.retainWhere(_missing.remove);
+      final cancelled = [for (final o in page.items) if (asked.contains(o.id)) o];
+      if (cancelled.isEmpty) return;
+      for (final order in cancelled) {
+        _cancelled[order.id] = order;
+        _cancellations.add(order);
+      }
+      notifyListeners();
+      final list = _history[HistoryFilter.cancelled]!;
+      if (list.loaded) unawaited(list.refresh());
+    } on ApiFailure {
+      // يُسأل من جديد مع التحديث التالي
+    }
   }
 
   Future<_OrderList> _loadOrders({Duration? timeout, CancelToken? cancel}) async {
@@ -283,6 +320,11 @@ class OrderService extends ChangeNotifier {
       if (order.pickedUp) _pickedUpLocally.remove(order.id);
       unique[order.id] = _pickedUpLocally.contains(order.id) ? order.copyWith(pickedUp: true) : order;
     }
+    for (final o in _orders) {
+      if (o.isDelivering && !unique.containsKey(o.id) && !outbox.isPending(o.id)) _missing.add(o.id);
+    }
+    _missing.removeWhere(unique.containsKey);
+    _cancelled.removeWhere((id, _) => unique.containsKey(id));
     _orders = List.unmodifiable(unique.values);
     _raw = {for (final row in list.raw) '${row['id']}': row};
     if (list.online != null) _setPresence(list.online!);
@@ -573,6 +615,8 @@ class OrderService extends ChangeNotifier {
     _refreshAgain = false;
     _seen.clear();
     _declined.clear();
+    _missing.clear();
+    _cancelled.clear();
     _offerEnd?.cancel();
     _offerEnd = null;
     _stats.clear();
@@ -590,6 +634,7 @@ class OrderService extends ChangeNotifier {
       ..onDelivered = null;
     _offerEnd?.cancel();
     _newOrders.close();
+    _cancellations.close();
     for (final list in _history.values) {
       list.dispose();
     }
