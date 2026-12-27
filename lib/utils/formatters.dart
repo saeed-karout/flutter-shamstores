@@ -60,6 +60,9 @@ class DateFmt {
   }
 }
 
+/// رقم الطلب معزولاً باتجاهه: بدون ذلك تنتقل # في النص العربي إلى آخره
+String orderRef(String number) => '\u2066#$number\u2069';
+
 /// العدد مع معدوده: «دقيقتين» و«5 دقائق» و«20 دقيقة»
 String counted(int n, String one, String two, String few) => switch (n) {
       1 => one,

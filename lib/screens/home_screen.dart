@@ -17,6 +17,7 @@ import '../utils/geo.dart';
 import '../widgets/order_cards.dart';
 import '../widgets/order_money.dart';
 import '../widgets/sham_map.dart';
+import '../widgets/trip_strip.dart' show OrderRoute;
 import '../widgets/ui.dart';
 import 'notifications_screen.dart';
 import 'trip_screen.dart';
@@ -40,7 +41,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const _sheetMin = 0.30, _sheetInitial = 0.52, _sheetMax = 0.92;
+  static const _sheetMin = 0.30, _sheetInitial = 0.52, _sheetOffer = 0.66, _sheetMax = 0.92;
   final _map = GlobalKey<ShamMapState>();
   final _driver = ValueNotifier<LatLng?>(null);
   final _sheet = DraggableScrollableController();
@@ -57,19 +58,41 @@ class _HomeScreenState extends State<HomeScreen> {
     _location.locate();
     _incoming = _orders.newOrders.listen((_) => _raise(true));
     _orders.addListener(_onOrders);
+    _onOrders();
+  }
+
+  /// عرضٌ واحد ويداه فارغتان: البطاقة والخريطة وزرّ القبول كلها له
+  DeliveryOrder? get _focus {
+    if (_orders.active.isNotEmpty) return null;
+    final open = [..._orders.assigned, ..._orders.available];
+    return open.length == 1 ? open.single : null;
   }
 
   void _onOrders() {
-    if (_raised && _orders.available.isEmpty && _orders.assigned.isEmpty) _raise(false);
+    final waiting = _orders.available.isNotEmpty || _orders.assigned.isNotEmpty;
+    if (_raised && !waiting) _raise(false);
+    // فتح التطبيق والعرض قائم
+    if (!_raised && waiting && _orders.active.isEmpty) _raise(true);
   }
 
-  /// زرّ القبول تحت طيّة اللوحة، والمهلة ثوانٍ: ترتفع له وتعود بعده
+  /// التفاصيل تحت طيّة اللوحة، والمهلة ثوانٍ: ترتفع لها وتعود بعدها. ومع عرضٍ
+  /// واحد يبقى طريقه ظاهراً فوقها
   void _raise(bool up) {
     _raised = up;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_sheet.isAttached) return;
-      _sheet.animateTo(up ? _sheetMax : _sheetInitial,
-          duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
+      if (!mounted) return;
+      if (!_sheet.isAttached) {
+        _raised = false; // تُعاد مع أول تحديث
+        return;
+      }
+      _sheet.animateTo(
+          !up
+              ? _sheetInitial
+              : _focus != null
+                  ? _sheetOffer
+                  : _sheetMax,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic);
     });
   }
 
@@ -109,6 +132,14 @@ class _HomeScreenState extends State<HomeScreen> {
   /// دبوسٌ لكل مكان لا لكل طلب: عشرة طلباتٍ من محلٍّ واحد دبابيسها متطابقة
   /// المواضع، فلا يُرى منها إلا الأخير
   List<MapPin> _pins(OrderService orders) {
+    if (_focus case final offer?) {
+      return [
+        if (offer.pickupPoint case final at?)
+          MapPin(id: offer.id, at: at, kind: PinKind.store, label: offer.restaurantName ?? 'المحل'),
+        if (offer.dropPoint case final at?)
+          MapPin(id: '${offer.id}-drop', at: at, kind: PinKind.customer, label: 'الزبون'),
+      ];
+    }
     final byPlace = <(LatLng, PinKind), List<DeliveryOrder>>{};
     for (final o in [...orders.active, ...orders.assigned, ...orders.available]) {
       final at = o.target;
@@ -139,6 +170,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final session = context.watch<DriverSession>();
     final outbox = context.watch<DeliveryOutbox>();
     context.watch<LocationService>();
+    final focus = _focus;
 
     return LayoutBuilder(builder: (context, box) {
       final top = MediaQuery.paddingOf(context).top;
@@ -149,15 +181,20 @@ class _HomeScreenState extends State<HomeScreen> {
             valueListenable: TripScreen.isOpen,
             builder: (context, tripOpen, _) => tripOpen
                 ? const ColoredBox(color: Color(0xFFE7ECE4))
-                : ShamMap(
-                    key: _map,
-                    pins: _pins(orders),
-                    driver: _driver,
-                    padding: EdgeInsets.only(top: top + 64, bottom: box.maxHeight * _sheetInitial),
-                    onPinTap: (id) {
-                      final order = orders.find(id);
-                      if (order != null) _open(order);
-                    },
+                : OrderRoute(
+                    order: focus,
+                    builder: (context, route, _) => ShamMap(
+                      key: _map,
+                      pins: _pins(orders),
+                      driver: _driver,
+                      route: route?.points ?? const [],
+                      padding: EdgeInsets.only(
+                          top: top + 64, bottom: box.maxHeight * (focus == null ? _sheetInitial : _sheetOffer)),
+                      onPinTap: (id) {
+                        final order = orders.find(id.replaceFirst('-drop', ''));
+                        if (order != null) _open(order);
+                      },
+                    ),
                   ),
           ),
         ),
@@ -197,7 +234,7 @@ class _HomeScreenState extends State<HomeScreen> {
           minChildSize: _sheetMin,
           maxChildSize: _sheetMax,
           snap: true,
-          snapSizes: const [_sheetInitial],
+          snapSizes: const [_sheetInitial, _sheetOffer],
           builder: (context, scroll) => PointerInterceptor(
             child: DecoratedBox(
               decoration: const BoxDecoration(
@@ -214,7 +251,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     builder: (context, me, _) => ListView(
                       controller: scroll,
                       physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+                      padding: EdgeInsets.fromLTRB(16, 10, 16, focus == null ? 24 : 108),
                       children: [
                         Center(
                           child: Container(
@@ -233,6 +270,28 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+        // تحت الإبهام مهما مُرّرت التفاصيل
+        if (focus != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: PointerInterceptor(
+              child: Material(
+                color: AppColors.surface,
+                elevation: 12,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: OfferActions(
+                    offer: focus.offer,
+                    accepting: orders.acceptingId == focus.id,
+                    onAccept: orders.acceptingId != null ? null : () => acceptOrder(context, focus.id),
+                    onDecline: () => orders.decline(focus.id),
+                  ),
+                ),
+              ),
+            ),
+          ),
       ]);
     });
   }
@@ -251,6 +310,7 @@ class _HomeScreenState extends State<HomeScreen> {
             order: o,
             driver: me,
             accepting: accepting == o.id,
+            actionsElsewhere: _focus != null,
             blockedReason: active.isNotEmpty ? 'أكمل طلبك الحالي لتقبل هذا' : null,
             onAccept: accepting != null ? null : () => acceptOrder(context, o.id),
             onDecline: () => orders.decline(o.id),
@@ -287,11 +347,12 @@ class _HomeScreenState extends State<HomeScreen> {
           gap,
         ],
         for (final o in active) ...[ActiveCard(order: o, driver: me, onOpen: () => _open(o)), gap],
-        if (assigned.isNotEmpty) _heading('معيّنة لك', assigned.length),
+        // عرضٌ وحيد لا يحتاج عنواناً فوقه، ومكانه للتفاصيل
+        if (assigned.isNotEmpty && _focus == null) _heading('معيّنة لك', assigned.length),
         ...assigned.map(offer),
-        if (offers.length == 1)
+        if (offers.length == 1 && _focus == null)
           _heading('طلب جديد لك')
-        else if (offers.isNotEmpty)
+        else if (offers.length > 1)
           _heading(me == null ? 'طلبات متاحة' : 'طلبات متاحة، الأقرب أولاً', offers.length),
         ...offers.map(offer),
         // خارج النوبة تُقال الحال ولو كان في يده طلبٌ يوصله

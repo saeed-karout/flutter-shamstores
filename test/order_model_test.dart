@@ -119,6 +119,30 @@ void main() {
       expect(stats.recent.map((r) => r.fee), [7000, 5000]);
     });
 
+    test('شعار المحل وصور الأصناف وخياراتها', () {
+      OrderItem item(Map<String, dynamic> json) => OrderItem.fromJson({'id': 'i', 'quantity': 1, ...json});
+      final order = DeliveryOrder.fromJson(sampleRow()
+        ..['businessType'] = 'restaurant'
+        ..['restaurantLogo'] = 'https://cdn.test/l.webp');
+      expect((order.isRestaurant, order.copyWith(status: 'ready').restaurantLogo), (true, 'https://cdn.test/l.webp'));
+      expect(item({'image': 'https://cdn.test/i.webp'}).image, 'https://cdn.test/i.webp');
+      expect(
+          item({
+            'size': 'كبير',
+            'selectedOptions': [
+              {'name': 'الحجم', 'value': 'كبير'},
+              {'value': 'ثوم'},
+              {'name': 'فارغ'},
+              'غريب',
+            ],
+          }).options,
+          ['الحجم: كبير', 'ثوم'],
+          reason: 'المقاس داخل الخيارات فلا يُكرَّر');
+      // الطلبات القديمة
+      expect(item({'size': 'وسط', 'addons': ['جبنة', {'name': 'مخلل'}]}).options, ['وسط', 'جبنة', 'مخلل']);
+      expect(item({'selectedOptions': 'x', 'addons': 'y'}).options, isEmpty);
+    });
+
     test('سائقٌ بلا تقييم لا يُعرض له صفر', () {
       expect(DriverStats.fromJson(const {'rating': 0}).rating, isNull);
     });

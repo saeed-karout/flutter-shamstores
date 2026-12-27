@@ -33,6 +33,7 @@ class AppTheme {
         headlineSmall: TextStyle(letterSpacing: 0, fontSize: 22, fontWeight: FontWeight.w900, height: 1.4),
         titleLarge: TextStyle(letterSpacing: 0, fontSize: 18, fontWeight: FontWeight.w700, height: 1.45),
         titleMedium: TextStyle(letterSpacing: 0, fontSize: 15.5, fontWeight: FontWeight.w700, height: 1.5),
+        titleSmall: TextStyle(letterSpacing: 0, fontSize: 14, fontWeight: FontWeight.w700, height: 1.5),
         bodyLarge: TextStyle(letterSpacing: 0, fontSize: 15, height: 1.65),
         bodyMedium: TextStyle(letterSpacing: 0, fontSize: 14, height: 1.65),
         bodySmall: TextStyle(letterSpacing: 0, fontSize: 12.5, height: 1.6, color: AppColors.muted),

@@ -153,6 +153,19 @@ class RouteService {
               receiveTimeout: const Duration(seconds: 10),
             ));
 
+  final Map<(LatLng, LatLng), Future<DrivingRoute?>> _between = {};
+
+  /// طريق المحل إلى الزبون ثابت، وتطلبه البطاقة والخريطة والتفاصيل معاً:
+  /// يُحسب مرّةً واحدة. والفشل لا يُحفظ.
+  Future<DrivingRoute?> between(LatLng from, LatLng to) {
+    final key = (from, to);
+    if (_between.length > 30 && !_between.containsKey(key)) _between.remove(_between.keys.first);
+    return _between[key] ??= fetch(from, to).then((route) {
+      if (route == null) _between.remove(key);
+      return route;
+    });
+  }
+
   Future<DrivingRoute?> fetch(LatLng from, LatLng to) async {
     try {
       final res = await _dio.get<dynamic>(

@@ -7,68 +7,131 @@ import '../models/order_model.dart';
 import '../services/delivery_outbox.dart';
 import '../utils/constants.dart';
 import '../utils/formatters.dart';
-import '../utils/geo.dart';
 import 'order_money.dart';
+import 'thumbnail.dart';
+import 'trip_strip.dart';
 import 'ui.dart';
 
-extension OrderPlaces on DeliveryOrder {
-  LatLng? get pickupPoint => hasPickupPoint ? LatLng(restaurantLat!, restaurantLng!) : null;
-  LatLng? get dropPoint => hasDropPoint ? LatLng(deliveryLat!, deliveryLng!) : null;
+export 'trip_strip.dart' show OrderPlaces;
 
-  /// وجهة السائق الآن
-  LatLng? get target => stage == TripStage.toCustomer ? dropPoint : pickupPoint;
+IconData businessIcon(DeliveryOrder order) => order.isRestaurant ? Icons.restaurant_rounded : Icons.storefront_rounded;
 
+/// اسم المحل بشعاره، فوق خلفيةٍ داكنة
+class BusinessLine extends StatelessWidget {
+  final DeliveryOrder order;
+  final String detail;
+  final Widget? trailing;
+
+  const BusinessLine({super.key, required this.order, required this.detail, this.trailing});
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        Thumbnail(
+            url: order.restaurantLogo,
+            icon: businessIcon(order),
+            size: 46,
+            background: AppColors.inkSoft,
+            foreground: AppColors.go),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(order.restaurantName ?? 'المحل',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white, height: 1.4)),
+            Text(detail,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12.5, color: Colors.white70, height: 1.5)),
+          ]),
+        ),
+        if (trailing != null) ...[const SizedBox(width: 8), trailing!],
+      ]);
 }
 
-/// من أين وإلى أين، بخطٍّ يصلهما — ترتيب الرحلة لا جدول بيانات
-class RouteLines extends StatelessWidget {
+/// رقما القرار: أجرته أولاً وأكبر، ثم ما يقبضه عند الباب
+class OfferFigures extends StatelessWidget {
   final DeliveryOrder order;
-  final LatLng? driver;
-  final bool light;
 
-  const RouteLines({super.key, required this.order, this.driver, this.light = false});
+  const OfferFigures({super.key, required this.order});
+
+  @override
+  Widget build(BuildContext context) => Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        Expanded(flex: 11, child: _figure('أجرتك', order.driverFeeLabel, 32, AppColors.go)),
+        const SizedBox(width: 14),
+        Expanded(flex: 10, child: _figure(order.collectLabel, order.collectValue, 21, Colors.white)),
+      ]);
+
+  Widget _figure(String label, String value, double size, Color color) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, color: Colors.white70, height: 1.4)),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child:
+                Text(value, style: TextStyle(fontSize: size, fontWeight: FontWeight.w900, color: color, height: 1.35)),
+          ),
+        ],
+      );
+}
+
+/// من أين وإلى أين بالكلام، بعد أن قاله الرسم
+class StopLines extends StatelessWidget {
+  final DeliveryOrder order;
+
+  const StopLines({super.key, required this.order});
+
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _stop(context, 'تستلم من', order.restaurantAddress ?? 'عنوان المحل غير مسجّل'),
+        const SizedBox(height: 6),
+        _stop(context, 'وتوصل إلى', order.deliveryAddress ?? 'عنوان الزبون غير مسجّل'),
+      ]);
+
+  Widget _stop(BuildContext context, String label, String value) {
+    final text = Theme.of(context).textTheme;
+    return Text.rich(
+      TextSpan(children: [
+        TextSpan(text: '$label  ', style: text.bodySmall),
+        TextSpan(text: value, style: text.titleSmall?.copyWith(height: 1.55)),
+      ]),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+}
+
+/// ما في الكيس: صوره وعدده وأسماؤه
+class GoodsLine extends StatelessWidget {
+  final DeliveryOrder order;
+
+  const GoodsLine({super.key, required this.order});
 
   @override
   Widget build(BuildContext context) {
-    final pickup = order.pickupPoint, drop = order.dropPoint;
-    final toPickup = driver != null && pickup != null ? formatDistance(distanceMeters(driver!, pickup)) : null;
-    final toDrop = pickup != null && drop != null ? formatDistance(distanceMeters(pickup, drop)) : null;
-    return Column(children: [
-      _row(context, Icons.storefront_rounded, order.restaurantName ?? 'المحل', order.restaurantAddress,
-          toPickup == null ? null : '$toPickup منك'),
-      Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: Container(
-            width: 2,
-            height: 12,
-            margin: const EdgeInsetsDirectional.only(start: 10),
-            color: light ? Colors.white24 : AppColors.line),
-      ),
-      _row(context, Icons.place_rounded, order.deliveryAddress ?? 'عنوان الزبون غير مسجّل', null,
-          toDrop == null ? null : 'ثم $toDrop'),
-    ]);
-  }
-
-  Widget _row(BuildContext context, IconData icon, String title, String? sub, String? trailing) {
-    final color = light ? Colors.white : AppColors.ink;
-    final soft = light ? Colors.white70 : AppColors.muted;
-    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Padding(padding: const EdgeInsets.only(top: 1), child: Icon(icon, size: 22, color: soft)),
-      const SizedBox(width: 10),
+    final text = Theme.of(context).textTheme;
+    final pictures = order.items.where((i) => i.image != null).take(3).toList();
+    return Row(children: [
+      if (pictures.isEmpty)
+        Thumbnail(icon: order.isRestaurant ? Icons.takeout_dining_rounded : Icons.shopping_bag_rounded, size: 44)
+      else
+        for (final item in pictures)
+          Padding(
+            padding: EdgeInsetsDirectional.only(end: item == pictures.last ? 0 : 5),
+            child: Thumbnail(url: item.image, icon: Icons.shopping_bag_rounded, size: 44),
+          ),
+      const SizedBox(width: 12),
       Expanded(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: color, height: 1.5)),
-          if (sub != null)
-            Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: soft)),
+          if (order.itemCount > 0)
+            Text(counted(order.itemCount, 'قطعة واحدة', 'قطعتان', 'قطع'), style: text.titleSmall),
+          Text(order.itemsSummary, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall),
         ]),
       ),
-      if (trailing != null) ...[
-        const SizedBox(width: 10),
-        Text(trailing, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: soft, height: 1.8)),
-      ],
     ]);
   }
 }
@@ -85,6 +148,9 @@ class OfferCard extends StatelessWidget {
   final String? blockedReason;
   final VoidCallback onOpen;
 
+  /// الفعلان في شريطٍ ثابت خارج البطاقة
+  final bool actionsElsewhere;
+
   const OfferCard({
     super.key,
     required this.order,
@@ -94,39 +160,64 @@ class OfferCard extends StatelessWidget {
     this.onAccept,
     this.onDecline,
     this.blockedReason,
+    this.actionsElsewhere = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    const gap = SizedBox(height: 14);
     return Panel(
       onTap: onOpen,
+      padding: EdgeInsets.zero,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        MoneyPair(order: order),
-        const SizedBox(height: 8),
-        MoneyEquation(order: order),
-        const SizedBox(height: 14),
-        RouteLines(order: order, driver: driver),
-        const SizedBox(height: 14),
-        Wrap(spacing: 6, runSpacing: 6, children: [
-          if (!order.isAvailable)
-            const Tag('عيّنك المحل', icon: Icons.push_pin_rounded, color: AppColors.info),
-          Tag(DateFmt.relative(order.createdAt), icon: Icons.schedule_rounded),
-          Tag(PaymentHelper.label(order.paymentMethod), icon: PaymentHelper.icon(order.paymentMethod)),
-          if (order.itemCount > 0) Tag(counted(order.itemCount, 'قطعة واحدة', 'قطعتان', 'قطع'), icon: Icons.shopping_bag_outlined),
-          if (order.isGift) const Tag('هدية', icon: Icons.card_giftcard_rounded),
-        ]),
-        const SizedBox(height: 16),
-        if (blockedReason != null)
-          Text(blockedReason!, textAlign: TextAlign.center, style: text.bodySmall)
-        else
-          OfferActions(offer: order.offer, accepting: accepting, onAccept: onAccept, onDecline: onDecline),
+        Ink(
+          color: AppColors.ink,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            BusinessLine(
+              order: order,
+              detail: [
+                order.isAvailable ? 'طلب' : 'عيّنك المحل، طلب',
+                DateFmt.relative(order.createdAt),
+              ].join(' '),
+              trailing: order.isGift
+                  ? const Icon(Icons.card_giftcard_rounded, color: AppColors.go, semanticLabel: 'هدية')
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            OfferFigures(order: order),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            OrderRoute(
+                order: order,
+                driver: driver,
+                builder: (_, route, approach) =>
+                    TripStrip(order: order, driver: driver, route: route, approach: approach)),
+            const SizedBox(height: 10),
+            StopLines(order: order),
+            gap,
+            GoodsLine(order: order),
+            const Divider(height: 25),
+            MoneyEquation(order: order),
+            if (blockedReason != null) ...[
+              gap,
+              Text(blockedReason!, textAlign: TextAlign.center, style: text.bodySmall),
+            ] else if (!actionsElsewhere) ...[
+              gap,
+              OfferActions(offer: order.offer, accepting: accepting, onAccept: onAccept, onDecline: onDecline),
+            ],
+          ]),
+        ),
       ]),
     );
   }
 }
 
-/// القبول والرفض، والمهلة تُعدّ فوقهما
+/// القبول والرفض. والمهلة في زرّ القبول نفسه: يفرغ حتى تنتهي
 class OfferActions extends StatelessWidget {
   final OrderOffer? offer;
   final bool accepting;
@@ -137,37 +228,35 @@ class OfferActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accept = BusyButton(label: 'اقبل الطلب', go: true, busy: accepting, onPressed: onAccept);
     final offer = this.offer;
-    if (offer == null) return accept;
-    return Column(mainAxisSize: MainAxisSize.min, children: [
-      _OfferClock(key: ValueKey(offer.id), offer: offer),
-      const SizedBox(height: 10),
-      Row(children: [
-        Expanded(child: accept),
-        const SizedBox(width: 6),
-        TextButton(onPressed: accepting ? null : onDecline, child: const Text('ليس الآن')),
-      ]),
+    if (offer == null) return BusyButton(label: 'اقبل الطلب', go: true, busy: accepting, onPressed: onAccept);
+    return Row(children: [
+      Expanded(child: _TimedAccept(key: ValueKey(offer.id), offer: offer, busy: accepting, onPressed: onAccept)),
+      const SizedBox(width: 6),
+      TextButton(onPressed: accepting ? null : onDecline, child: const Text('ليس الآن')),
     ]);
   }
 }
 
-class _OfferClock extends StatefulWidget {
+class _TimedAccept extends StatefulWidget {
   final OrderOffer offer;
+  final bool busy;
+  final VoidCallback? onPressed;
 
-  const _OfferClock({super.key, required this.offer});
+  const _TimedAccept({super.key, required this.offer, required this.busy, this.onPressed});
 
   @override
-  State<_OfferClock> createState() => _OfferClockState();
+  State<_TimedAccept> createState() => _TimedAcceptState();
 }
 
-class _OfferClockState extends State<_OfferClock> {
-  late final Timer _tick = Timer.periodic(const Duration(milliseconds: 200), (_) => setState(() {}));
+class _TimedAcceptState extends State<_TimedAccept> {
+  static const _step = Duration(milliseconds: 200);
+  late final Timer _tick;
 
   @override
   void initState() {
     super.initState();
-    _tick;
+    _tick = Timer.periodic(_step, (_) => setState(() {}));
   }
 
   @override
@@ -178,25 +267,60 @@ class _OfferClockState extends State<_OfferClock> {
 
   @override
   Widget build(BuildContext context) {
-    final left = widget.offer.remaining;
-    final seconds = (left.inMilliseconds / 1000).ceil();
-    final color = seconds <= 5 ? AppColors.error : AppColors.ink;
-    return Row(children: [
-      Expanded(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: LinearProgressIndicator(
-            value: (left.inMilliseconds / OrderOffer.length.inMilliseconds).clamp(0, 1).toDouble(),
-            minHeight: 8,
-            color: color,
-            backgroundColor: AppColors.line,
-          ),
-        ),
+    final left = widget.offer.remaining.inMilliseconds;
+    final seconds = (left / 1000).ceil();
+    final hurry = seconds <= 5;
+    return FilledButton(
+      onPressed: widget.busy ? null : widget.onPressed,
+      style: FilledButton.styleFrom(
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(64, 60),
+        backgroundColor: const Color(0xFFEAF4B4),
+        disabledBackgroundColor: const Color(0xFFEAF4B4),
+        foregroundColor: AppColors.ink,
+        disabledForegroundColor: AppColors.ink,
       ),
-      const SizedBox(width: 10),
-      Text(counted(seconds, 'ثانية', 'ثانيتان', 'ثوانٍ'),
-          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: color)),
-    ]);
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Stack(alignment: Alignment.center, children: [
+          Positioned.fill(
+            child: AnimatedFractionallySizedBox(
+              duration: _step,
+              alignment: AlignmentDirectional.centerStart,
+              widthFactor: (left / OrderOffer.length.inMilliseconds).clamp(0, 1).toDouble(),
+              child: const ColoredBox(color: AppColors.go),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 60),
+              // بارتفاع محتواه: `Center` وحده يملأ الشاشة أسفل التفاصيل
+              child: Center(
+                heightFactor: 1,
+                child: widget.busy
+                    ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.6))
+                    : FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          const Text('اقبل الطلب', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
+                          const SizedBox(width: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                            decoration: BoxDecoration(
+                                color: hurry ? AppColors.error : AppColors.ink,
+                                borderRadius: BorderRadius.circular(10)),
+                            child: Text(counted(seconds, 'ثانية', 'ثانيتان', 'ثوانٍ'),
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+                          ),
+                        ]),
+                      ),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
   }
 }
 
@@ -211,23 +335,30 @@ class ActiveCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final toCustomer = order.stage == TripStage.toCustomer;
+    final address = toCustomer ? order.deliveryAddress : order.restaurantAddress;
     return Panel(
       color: AppColors.ink,
       borderColor: AppColors.ink,
+      padding: const EdgeInsets.all(16),
       onTap: onOpen,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Expanded(
-            child: Text(toCustomer ? 'في الطريق إلى الزبون' : 'في الطريق إلى المحل',
-                style: const TextStyle(color: AppColors.go, fontSize: 17, fontWeight: FontWeight.w700)),
-          ),
-          Text('#${order.orderNumber}',
-              textDirection: TextDirection.ltr, style: const TextStyle(color: Colors.white70, fontSize: 13)),
-        ]),
+        Text(toCustomer ? 'في الطريق إلى الزبون' : 'في الطريق إلى المحل',
+            style: const TextStyle(color: AppColors.go, fontSize: 18, fontWeight: FontWeight.w900)),
+        const SizedBox(height: 10),
+        BusinessLine(order: order, detail: 'طلب ${orderRef(order.orderNumber)}'),
         const SizedBox(height: 14),
-        RouteLines(order: order, driver: driver, light: true),
-        const SizedBox(height: 14),
-        MoneyPair(order: order),
+        OrderRoute(
+            order: order,
+            driver: driver,
+            builder: (_, route, approach) =>
+                TripStrip(order: order, driver: driver, route: route, approach: approach, light: true)),
+        const SizedBox(height: 8),
+        Text(address ?? 'العنوان غير مسجّل. اتصل للتأكد',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white, height: 1.55)),
+        const SizedBox(height: 12),
+        OfferFigures(order: order),
         const SizedBox(height: 14),
         BusyButton(label: 'تابع الرحلة', go: true, icon: Icons.navigation_rounded, onPressed: onOpen),
       ]),
@@ -253,16 +384,16 @@ class OutboxCard extends StatelessWidget {
     // سُلّم وثبت، وبقيت صورته: لا يُقال «لم يُقبل التسليم»
     final (title, body) = switch ((entry.completed, rejected)) {
       (true, false) => (
-          'صورة الطلب #${entry.orderNumber} تُرفع',
+          'صورة الطلب ${orderRef(entry.orderNumber)} تُرفع',
           'التسليم مسجّل. تصل الصورة حين تتحسّن الشبكة'
         ),
-      (true, true) => ('لم تُرفع صورة الطلب #${entry.orderNumber}', '${entry.rejection}. التسليم نفسه مسجّل'),
+      (true, true) => ('لم تُرفع صورة الطلب ${orderRef(entry.orderNumber)}', '${entry.rejection}. التسليم نفسه مسجّل'),
       (false, false) => (
-          'تسليم الطلب #${entry.orderNumber} محفوظ',
+          'تسليم الطلب ${orderRef(entry.orderNumber)} محفوظ',
           'سلّمته${_money(entry)}. يُرسل وحده عند عودة الاتصال'
         ),
       (false, true) => (
-          'لم يُقبل تسليم الطلب #${entry.orderNumber}',
+          'لم يُقبل تسليم الطلب ${orderRef(entry.orderNumber)}',
           '${entry.rejection}. سلّمته${_money(entry)}. راجع المحل قبل إخفائه'
         ),
     };

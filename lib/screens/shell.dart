@@ -111,7 +111,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       builder: (context) => AlertDialog(
         icon: const Icon(Icons.cancel_outlined, color: AppColors.error, size: 40),
         title: const Text('أُلغي هذا الطلب'),
-        content: Text('طلب #${order.orderNumber} من ${order.restaurantName ?? 'المحل'}. لا تكمل الرحلة، '
+        content: Text('طلب ${orderRef(order.orderNumber)} من ${order.restaurantName ?? 'المحل'}. لا تكمل الرحلة، '
             'وإن كانت البضاعة معك فأعدها إلى المحل.'),
         actions: [FilledButton(onPressed: () => Navigator.pop(context), child: const Text('فهمت'))],
       ),

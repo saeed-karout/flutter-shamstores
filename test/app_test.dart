@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sham_delivery/services/auth_service.dart';
+import 'package:sham_delivery/utils/formatters.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/app.dart';
@@ -126,6 +127,40 @@ void main() {
     await app.stop();
   });
 
+  testWidgets('التفاصيل تشرح الطلب خطوةً خطوة، وزرّ القبول بحجمه أسفلها', (tester) async {
+    final server = FakeServer()
+      ..addOrder('o', extra: {
+        'businessType': 'restaurant',
+        'orderItems': [
+          {
+            'id': 'i1',
+            'quantity': 2,
+            'price': 22500,
+            'menuItem': {'name': 'شاورما دجاج'},
+            'selectedOptions': [
+              {'name': 'الحجم', 'value': 'كبير'}
+            ],
+          },
+        ],
+      })
+      ..offer('o', 'd1');
+    final app = await TestApp.start(tester, server);
+    await app.login();
+    expect(find.text('اقبل الطلب'), findsOneWidget, reason: 'عرضٌ واحد: زرٌّ واحد في الشريط الثابت');
+    await tester.tap(find.text('أجرتك'));
+    await app.settle();
+    expect(find.text('استلم من مطعم الشام'), findsOneWidget);
+    expect(find.text('أوصله إلى الزبون'), findsOneWidget, reason: 'اسم الزبون بعد القبول لا قبله');
+    expect(find.text('ريم الحلبي'), findsNothing);
+    expect(find.text('تأخذ من العميل 50,000 ل.س'), findsOneWidget);
+    final accept = find.ancestor(of: find.text('اقبل الطلب').hitTestable(), matching: find.byType(FilledButton));
+    expect(tester.getSize(accept).height, lessThan(80));
+    await tester.scrollUntilVisible(find.text('الحجم: كبير'), 200, scrollable: find.byType(Scrollable).last);
+    await app.tap(find.text('اقبل الطلب').hitTestable());
+    expect(server.orders['o']!['assignedDriverId'], 'd1');
+    await app.stop();
+  });
+
   testWidgets('«ليس الآن» من البطاقة: يختفي ويُبلَّغ الخادم', (tester) async {
     final server = FakeServer()
       ..addOrder('o')
@@ -144,12 +179,12 @@ void main() {
     final app = await TestApp.start(tester, server);
     await app.login();
     await app.tap('5,000 ل.س');
-    expect(find.text('طلب #N-o'), findsOneWidget);
+    expect(find.text('طلب ${orderRef('N-o')}'), findsOneWidget);
     server.offDuty.add('d1');
     await app.settle(35000);
     expect(find.text('أنت خارج النوبة'), findsOneWidget);
     await app.tap('ابدأ النوبة');
-    expect(find.text('طلب #N-o'), findsOneWidget);
+    expect(find.text('طلب ${orderRef('N-o')}'), findsOneWidget);
     await app.tap('اقبل الطلب');
     expect(server.orders['o']!['assignedDriverId'], 'd1');
     await app.stop();

@@ -121,7 +121,7 @@ class _EarningsScreenState extends State<EarningsScreen> {
                 child: Row(children: [
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('طلب #${d.orderNumber}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      Text('طلب ${orderRef(d.orderNumber)}', maxLines: 1, overflow: TextOverflow.ellipsis),
                       Text(DateFmt.dateTime(d.createdAt), style: text.bodySmall),
                     ]),
                   ),

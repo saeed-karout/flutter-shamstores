@@ -147,11 +147,12 @@ class ShamMapState extends State<ShamMap> with SingleTickerProviderStateMixin {
     if (!_ready) return;
     final pinsChanged = !listEquals(oldWidget.pins, widget.pins);
     final routeChanged = !identical(oldWidget.route, widget.route);
+    final framed = oldWidget.padding != widget.padding;
     if (pinsChanged) _syncPins();
     if (routeChanged) _syncRoute();
     if (widget.follow) {
       if (!oldWidget.follow || routeChanged) _followDriver();
-    } else if (pinsChanged || oldWidget.follow || (routeChanged && oldWidget.route.isEmpty)) {
+    } else if (pinsChanged || framed || oldWidget.follow || (routeChanged && oldWidget.route.isEmpty)) {
       showAll();
     }
   }

@@ -78,6 +78,10 @@ class DeliveryOrder {
   final String createdAt;
   final String? notes;
   final String? restaurantName;
+  final String? restaurantLogo;
+
+  /// مطعمٌ لا متجر. ومن خادمٍ أقدم: `false`
+  final bool isRestaurant;
   final String? restaurantAddress;
   final String? restaurantPhone;
   final double? restaurantLat;
@@ -121,6 +125,8 @@ class DeliveryOrder {
     required this.createdAt,
     this.notes,
     this.restaurantName,
+    this.restaurantLogo,
+    this.isRestaurant = false,
     this.restaurantAddress,
     this.restaurantPhone,
     this.restaurantLat,
@@ -165,6 +171,8 @@ class DeliveryOrder {
       createdAt: _text(json['createdAt']) ?? '',
       notes: _text(json['notes']),
       restaurantName: _text(json['restaurantName'] ?? place['name']),
+      restaurantLogo: _text(json['restaurantLogo']),
+      isRestaurant: json['businessType'] == 'restaurant',
       restaurantAddress: _text(json['restaurantAddress'] ?? place['address']),
       restaurantPhone: _text(json['restaurantPhone'] ?? place['phone']),
       restaurantLat: _coordinate(json['restaurantLat'] ?? place['latitude']),
@@ -209,6 +217,8 @@ class DeliveryOrder {
         createdAt: createdAt,
         notes: notes,
         restaurantName: restaurantName,
+        restaurantLogo: restaurantLogo,
+        isRestaurant: isRestaurant,
         restaurantAddress: restaurantAddress,
         restaurantPhone: restaurantPhone,
         restaurantLat: restaurantLat,
@@ -263,7 +273,10 @@ class OrderItem {
   final String itemName;
   final int quantity;
   final double price;
-  final String? size;
+  final String? image;
+
+  /// ما اختاره الزبون: «اللون: أسود»، «كبير»، «جبنة إضافية»
+  final List<String> options;
   final String? notes;
 
   const OrderItem({
@@ -271,9 +284,25 @@ class OrderItem {
     required this.itemName,
     required this.quantity,
     required this.price,
-    this.size,
+    this.image,
+    this.options = const [],
     this.notes,
   });
+
+  /// الخيارات المفصّلة إن وُجدت، وإلا المقاس والإضافات كما كانت تُحفظ قديماً
+  static List<String> _options(Map<String, dynamic> json) {
+    final selected = [
+      for (final option in json['selectedOptions'] is List ? json['selectedOptions'] as List : const [])
+        if (option is Map && _text(option['value']) != null)
+          [_text(option['name']), _text(option['value'])].nonNulls.join(': '),
+    ];
+    if (selected.isNotEmpty) return selected;
+    return [
+      _text(json['size']),
+      for (final addon in json['addons'] is List ? json['addons'] as List : const [])
+        _text(addon is Map ? addon['name'] : addon),
+    ].nonNulls.toList();
+  }
 
   factory OrderItem.fromJson(Map<String, dynamic> json) {
     final source = json['menuItem'] ?? json['product'];
@@ -282,7 +311,8 @@ class OrderItem {
       itemName: _text(source is Map ? source['name'] : null) ?? 'صنف',
       quantity: _double(json['quantity'], 1).round(),
       price: _double(json['price']),
-      size: _text(json['size']),
+      image: _text(json['image']),
+      options: _options(json),
       notes: _text(json['notes']),
     );
   }
